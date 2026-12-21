@@ -1,0 +1,382 @@
+import { useMemo, useRef, useState } from 'react'
+import {
+  Scissors,
+  Loader2,
+  Sparkles,
+  AlertTriangle,
+  Info,
+  Film,
+} from 'lucide-react'
+import { useNavigate } from 'react-router-dom'
+import { Card } from '@/components/ui/Card'
+import { Button } from '@/components/ui/Button'
+import { Badge } from '@/components/ui/Badge'
+import { ClipCandidateCard } from '@/components/autoclip/ClipCandidateCard'
+import { EnergySparkline } from '@/components/autoclip/EnergySparkline'
+import { useProjects } from '@/hooks/useProjects'
+import { useFFmpeg } from '@/hooks/useFFmpeg'
+import { analyzeMoments } from '@/services/momentEngine'
+import type {
+  AnalysisProgress,
+  ClipCandidate,
+  ClipDurationPreset,
+} from '@/types'
+import { formatDuration } from '@/services/ffmpeg'
+
+const PRESETS: { value: ClipDurationPreset; label: string }[] = [
+  { value: 30, label: '30 dtk' },
+  { value: 45, label: '45 dtk' },
+  { value: 60, label: '60 dtk' },
+  { value: 90, label: '90 dtk' },
+  { value: 'auto', label: 'Otomatis' },
+]
+
+export function AutoClipPage() {
+  const navigate = useNavigate()
+  const {
+    readyProjects,
+    getFile,
+    getAnalysis,
+    setAnalysis,
+    setProcessedBlob,
+    update,
+  } = useProjects()
+  const { loadState, load, runTrim } = useFFmpeg()
+
+  const [projectId, setProjectId] = useState<string>(
+    readyProjects[0]?.id ?? '',
+  )
+  const [preset, setPreset] = useState<ClipDurationPreset>(60)
+  const [enableScene, setEnableScene] = useState(true)
+  const [analyzing, setAnalyzing] = useState(false)
+  const [progress, setProgress] = useState<AnalysisProgress | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const [exportingId, setExportingId] = useState<string | null>(null)
+  const [previewClip, setPreviewClip] = useState<ClipCandidate | null>(null)
+  const abortRef = useRef<AbortController | null>(null)
+  const videoRef = useRef<HTMLVideoElement>(null)
+
+  const project = readyProjects.find((p) => p.id === projectId) ?? readyProjects[0]
+  const effectiveId = project?.id ?? ''
+  const analysis = effectiveId ? getAnalysis(effectiveId) : undefined
+
+  const markers = useMemo(
+    () => analysis?.candidates.map((c) => c.startSec) ?? [],
+    [analysis],
+  )
+
+  const runAnalysis = async () => {
+    if (!project?.metadata) {
+      setError('Pilih proyek yang punya file lokal dan metadata.')
+      return
+    }
+    const file = getFile(project.id)
+    if (!file) {
+      setError(
+        'File tidak ada di memori (mungkin setelah refresh). Unggah ulang di Import.',
+      )
+      return
+    }
+
+    abortRef.current?.abort()
+    const ac = new AbortController()
+    abortRef.current = ac
+
+    setAnalyzing(true)
+    setError(null)
+    setProgress({ phase: 'audio', ratio: 0, message: 'Memulai…' })
+    setPreviewClip(null)
+
+    try {
+      const result = await analyzeMoments(
+        project.id,
+        file,
+        project.metadata.durationSec,
+        {
+          targetDuration: preset,
+          maxClips: 6,
+          enableScene,
+          signal: ac.signal,
+          onProgress: setProgress,
+        },
+      )
+      setAnalysis(result)
+      if (!result.candidates.length) {
+        setError(
+          'Tidak ditemukan kandidat klip. Coba durasi lain atau video dengan lebih banyak variasi audio.',
+        )
+      }
+    } catch (e) {
+      if (e instanceof DOMException && e.name === 'AbortError') {
+        setError('Analisis dibatalkan.')
+      } else {
+        setError(e instanceof Error ? e.message : 'Analisis gagal')
+      }
+    } finally {
+      setAnalyzing(false)
+      setProgress(null)
+    }
+  }
+
+  const handlePreview = (clip: ClipCandidate) => {
+    setPreviewClip(clip)
+    const el = videoRef.current
+    if (el && project?.previewUrl) {
+      el.currentTime = clip.startSec
+      void el.play().catch(() => undefined)
+      // Stop near end
+      const onTime = () => {
+        if (el.currentTime >= clip.endSec - 0.05) {
+          el.pause()
+          el.removeEventListener('timeupdate', onTime)
+        }
+      }
+      el.addEventListener('timeupdate', onTime)
+    }
+  }
+
+  const handleExport = async (clip: ClipCandidate) => {
+    if (!project) return
+    const file = getFile(project.id)
+    if (!file) {
+      setError('File sumber tidak tersedia. Unggah ulang di Import.')
+      return
+    }
+    setExportingId(clip.id)
+    setError(null)
+    update(project.id, { status: 'processing' })
+    try {
+      if (loadState !== 'ready') await load()
+      const blob = await runTrim(file, clip.startSec, clip.durationSec)
+      setProcessedBlob(project.id, blob)
+      const a = document.createElement('a')
+      a.href = URL.createObjectURL(blob)
+      a.download = `${project.title}-clip-${Math.round(clip.startSec)}s.mp4`
+      a.click()
+      URL.revokeObjectURL(a.href)
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Gagal memotong klip')
+      update(project.id, { status: 'error' })
+    } finally {
+      setExportingId(null)
+    }
+  }
+
+  return (
+    <div className="space-y-6">
+      <div>
+        <h2 className="text-lg font-semibold text-cs-text flex items-center gap-2">
+          <Scissors className="h-5 w-5 text-cs-gold" />
+          AI Auto Clipper
+        </h2>
+        <p className="text-sm text-cs-text-muted mt-0.5">
+          Deteksi momen lokal · energi audio + perubahan adegan · tanpa API
+          berbayar
+        </p>
+      </div>
+
+      <Card padding="md" className="border-cs-gold/20">
+        <div className="flex items-start gap-2">
+          <Info className="h-4 w-4 text-cs-gold shrink-0 mt-0.5" />
+          <p className="text-xs text-cs-text-muted leading-relaxed">
+            Skor &quot;potensi viral&quot; hanyalah{' '}
+            <strong className="text-cs-text">rekomendasi heuristik</strong>,
+            bukan jaminan FYP. Mesin menganalisis volume suara dan (opsional)
+            perbedaan frame di perangkat Anda — tidak ada model cloud.
+          </p>
+        </div>
+      </Card>
+
+      {readyProjects.length === 0 ? (
+        <Card padding="lg" className="text-center space-y-3">
+          <Film className="h-10 w-10 text-cs-text-dim mx-auto" />
+          <p className="text-sm text-cs-text-muted">
+            Belum ada video siap analisis. Unggah file di Import (atau lampirkan
+            file ke proyek YouTube).
+          </p>
+          <Button variant="primary" onClick={() => navigate('/import')}>
+            Ke halaman Import
+          </Button>
+        </Card>
+      ) : (
+        <>
+          <Card padding="md" className="space-y-4">
+            <label className="block">
+              <span className="text-xs font-medium text-cs-text-muted">
+                Sumber video
+              </span>
+              <select
+                className="mt-1 w-full rounded-xl bg-cs-bg border border-cs-border px-3 py-2.5 text-sm text-cs-text"
+                value={effectiveId}
+                onChange={(e) => setProjectId(e.target.value)}
+                disabled={analyzing}
+              >
+                {readyProjects.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.title}
+                    {p.metadata
+                      ? ` (${formatDuration(p.metadata.durationSec)})`
+                      : ''}
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            <div>
+              <span className="text-xs font-medium text-cs-text-muted">
+                Target durasi klip
+              </span>
+              <div className="mt-1.5 flex flex-wrap gap-1.5">
+                {PRESETS.map((p) => (
+                  <button
+                    key={String(p.value)}
+                    type="button"
+                    disabled={analyzing}
+                    onClick={() => setPreset(p.value)}
+                    className={[
+                      'px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors',
+                      preset === p.value
+                        ? 'bg-cs-gold/15 border-cs-gold/40 text-cs-gold'
+                        : 'bg-cs-bg border-cs-border text-cs-text-muted hover:text-cs-text',
+                    ].join(' ')}
+                  >
+                    {p.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <label className="flex items-center justify-between gap-3 py-1">
+              <span className="text-sm text-cs-text">
+                Analisis perubahan adegan (lebih lambat)
+              </span>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={enableScene}
+                disabled={analyzing}
+                onClick={() => setEnableScene((v) => !v)}
+                className={[
+                  'relative h-6 w-11 rounded-full transition-colors',
+                  enableScene ? 'bg-cs-gold' : 'bg-cs-border',
+                ].join(' ')}
+              >
+                <span
+                  className={[
+                    'absolute top-0.5 left-0.5 h-5 w-5 rounded-full bg-white transition-transform',
+                    enableScene ? 'translate-x-5' : 'translate-x-0',
+                  ].join(' ')}
+                />
+              </button>
+            </label>
+
+            <div className="flex flex-wrap gap-2">
+              <Button
+                variant="primary"
+                disabled={analyzing || !project}
+                leftIcon={
+                  analyzing ? (
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                  ) : (
+                    <Sparkles className="h-4 w-4" />
+                  )
+                }
+                onClick={runAnalysis}
+              >
+                {analyzing ? 'Menganalisis…' : 'Analisis momen'}
+              </Button>
+              {analyzing && (
+                <Button
+                  variant="ghost"
+                  onClick={() => abortRef.current?.abort()}
+                >
+                  Batalkan
+                </Button>
+              )}
+            </div>
+
+            {progress && (
+              <div>
+                <div className="h-1.5 rounded-full bg-cs-bg overflow-hidden">
+                  <div
+                    className="h-full bg-gradient-to-r from-cs-gold to-cs-purple transition-all"
+                    style={{ width: `${Math.round(progress.ratio * 100)}%` }}
+                  />
+                </div>
+                <p className="text-[11px] text-cs-text-muted mt-1">
+                  {progress.message} · {Math.round(progress.ratio * 100)}%
+                </p>
+              </div>
+            )}
+          </Card>
+
+          {error && (
+            <div className="flex items-start gap-2 rounded-xl border border-cs-warning/30 bg-cs-warning/10 px-3 py-2.5 text-sm text-cs-warning">
+              <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
+              <span>{error}</span>
+            </div>
+          )}
+
+          {project?.previewUrl && (
+            <Card padding="none" className="overflow-hidden">
+              <video
+                ref={videoRef}
+                src={project.previewUrl}
+                controls
+                playsInline
+                className="w-full max-h-[320px] bg-black"
+              />
+              {previewClip && (
+                <div className="px-3 py-2 border-t border-cs-border text-xs text-cs-text-muted">
+                  Preview klip:{' '}
+                  <span className="text-cs-gold font-mono">
+                    {formatDuration(previewClip.startSec)} –{' '}
+                    {formatDuration(previewClip.endSec)}
+                  </span>
+                </div>
+              )}
+            </Card>
+          )}
+
+          {analysis && (
+            <section className="space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="text-sm font-semibold text-cs-text">
+                  Energi audio
+                </h3>
+                <Badge variant="muted">
+                  {analysis.candidates.length} kandidat
+                </Badge>
+              </div>
+              <EnergySparkline
+                data={analysis.energySeries}
+                markerStarts={markers}
+                hopSec={1 / analysis.sampleRateHz}
+                durationSec={analysis.durationSec}
+              />
+            </section>
+          )}
+
+          {analysis && analysis.candidates.length > 0 && (
+            <section className="space-y-3">
+              <h3 className="text-sm font-semibold text-cs-text">
+                Kandidat klip
+              </h3>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                {analysis.candidates.map((c) => (
+                  <ClipCandidateCard
+                    key={c.id}
+                    clip={c}
+                    busy={exportingId === c.id}
+                    onPreview={() => handlePreview(c)}
+                    onExport={() => handleExport(c)}
+                  />
+                ))}
+              </div>
+            </section>
+          )}
+        </>
+      )}
+    </div>
+  )
+}

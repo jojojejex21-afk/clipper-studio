@@ -1,0 +1,309 @@
+/**
+ * In-browser Whisper via @huggingface/transformers (ONNX).
+ * Model: Xenova/whisper-tiny (multilingual, includes Indonesian).
+ * First load downloads ~40–80 MB (cached by the browser).
+ *
+ * No paid API. Runs on device (WASM / WebGPU if available).
+ */
+
+import { extractMonoPcm } from '@/services/audioExtract'
+import type { SubtitleCue } from '@/types'
+
+export type WhisperLoadProgress = {
+  status: string
+  progress?: number
+  file?: string
+}
+
+export type TranscribeProgress = {
+  status: 'loading_model' | 'extracting_audio' | 'transcribing' | 'done' | 'error'
+  ratio: number
+  message: string
+}
+
+type AsrPipeline = (
+  audio: Float32Array | string,
+  options?: Record<string, unknown>,
+) => Promise<{
+  text?: string
+  chunks?: Array<{
+    text: string
+    timestamp: [number, number] | number[]
+  }>
+}>
+
+let pipelinePromise: Promise<AsrPipeline> | null = null
+let pipelineInstance: AsrPipeline | null = null
+
+const MODEL_ID = 'Xenova/whisper-tiny'
+const MAX_TRANSCRIBE_SEC = 180
+
+export function isWhisperReady(): boolean {
+  return pipelineInstance !== null
+}
+
+export async function loadWhisper(
+  onProgress?: (p: WhisperLoadProgress) => void,
+): Promise<AsrPipeline> {
+  if (pipelineInstance) return pipelineInstance
+  if (pipelinePromise) return pipelinePromise
+
+  pipelinePromise = (async () => {
+    const { pipeline, env } = await import('@huggingface/transformers')
+    env.allowLocalModels = false
+    env.useBrowserCache = true
+
+    const opts: Record<string, unknown> = {
+      progress_callback: (x: WhisperLoadProgress) => onProgress?.(x),
+    }
+
+    // Prefer WebGPU when available
+    try {
+      if (typeof navigator !== 'undefined' && 'gpu' in navigator) {
+        opts.device = 'webgpu'
+      }
+    } catch {
+      /* wasm fallback */
+    }
+
+    try {
+      const asr = (await pipeline(
+        'automatic-speech-recognition',
+        MODEL_ID,
+        opts,
+      )) as unknown as AsrPipeline
+      pipelineInstance = asr
+      return asr
+    } catch (e) {
+      // Retry without webgpu
+      if (opts.device === 'webgpu') {
+        delete opts.device
+        const asr = (await pipeline(
+          'automatic-speech-recognition',
+          MODEL_ID,
+          opts,
+        )) as unknown as AsrPipeline
+        pipelineInstance = asr
+        return asr
+      }
+      pipelinePromise = null
+      throw e
+    }
+  })()
+
+  return pipelinePromise
+}
+
+/** Decode file to mono 16 kHz Float32 for Whisper */
+export async function extractAudioFloat32(
+  file: File,
+  onProgress?: (ratio: number) => void,
+): Promise<Float32Array> {
+  onProgress?.(0.1)
+
+  // Preferred path: FFmpeg → 16 kHz mono, first 3 minutes only (low RAM).
+  try {
+    const pcm = await extractMonoPcm(file, {
+      sampleRate: 16000,
+      maxSeconds: MAX_TRANSCRIBE_SEC,
+    })
+    if (pcm.length > 0) {
+      onProgress?.(1)
+      return pcm
+    }
+  } catch {
+    // fall through to Web Audio fallback
+  }
+
+  const buf = await file.arrayBuffer()
+  onProgress?.(0.3)
+
+  const Ctx =
+    window.AudioContext ||
+    (window as unknown as { webkitAudioContext: typeof AudioContext })
+      .webkitAudioContext
+  const ctx = new Ctx()
+  try {
+    const audio = await ctx.decodeAudioData(buf)
+    onProgress?.(0.6)
+    const ch0 = audio.getChannelData(0)
+    let mono: Float32Array
+    if (audio.numberOfChannels > 1) {
+      mono = new Float32Array(ch0.length)
+      for (let c = 0; c < audio.numberOfChannels; c++) {
+        const d = audio.getChannelData(c)
+        for (let i = 0; i < d.length; i++) mono[i] += d[i] / audio.numberOfChannels
+      }
+    } else {
+      mono = ch0
+    }
+
+    // Resample to 16 kHz
+    const targetRate = 16000
+    if (audio.sampleRate === targetRate) {
+      onProgress?.(1)
+      return mono
+    }
+    const ratio = audio.sampleRate / targetRate
+    const newLen = Math.floor(mono.length / ratio)
+    const out = new Float32Array(newLen)
+    for (let i = 0; i < newLen; i++) {
+      const src = i * ratio
+      const i0 = Math.floor(src)
+      const i1 = Math.min(mono.length - 1, i0 + 1)
+      const t = src - i0
+      out[i] = mono[i0] * (1 - t) + mono[i1] * t
+    }
+    onProgress?.(1)
+    return out
+  } finally {
+    await ctx.close().catch(() => undefined)
+  }
+}
+
+function chunksToCues(
+  chunks: Array<{ text: string; timestamp: [number, number] | number[] }>,
+): SubtitleCue[] {
+  return chunks
+    .map((c, i) => {
+      const ts = c.timestamp
+      const start = Array.isArray(ts) ? Number(ts[0]) || 0 : 0
+      const end = Array.isArray(ts) ? Number(ts[1]) || start + 1 : start + 1
+      const text = (c.text || '').trim()
+      if (!text) return null
+      return {
+        id: `cue_${i}_${Math.round(start * 100)}`,
+        startSec: start,
+        endSec: Math.max(start + 0.2, end),
+        text,
+      } as SubtitleCue
+    })
+    .filter(Boolean) as SubtitleCue[]
+}
+
+/** Split long cues into roughly word-level for highlight (approximation) */
+function approximateWords(cues: SubtitleCue[]): SubtitleCue[] {
+  return cues.map((cue) => {
+    const parts = cue.text.split(/\s+/).filter(Boolean)
+    if (parts.length <= 1) {
+      return {
+        ...cue,
+        words: [{ word: cue.text, startSec: cue.startSec, endSec: cue.endSec }],
+      }
+    }
+    const dur = cue.endSec - cue.startSec
+    const words = parts.map((word, i) => {
+      const s = cue.startSec + (dur * i) / parts.length
+      const e = cue.startSec + (dur * (i + 1)) / parts.length
+      return { word, startSec: s, endSec: e }
+    })
+    return { ...cue, words }
+  })
+}
+
+export async function transcribeFile(
+  file: File,
+  language: string | null,
+  onProgress?: (p: TranscribeProgress) => void,
+): Promise<SubtitleCue[]> {
+  onProgress?.({
+    status: 'loading_model',
+    ratio: 0.05,
+    message: 'Memuat model Whisper tiny (unduh sekali, lalu cache)…',
+  })
+
+  const asr = await loadWhisper((lp) => {
+    const r =
+      typeof lp.progress === 'number' ? Math.min(0.4, 0.05 + lp.progress * 0.35) : 0.15
+    onProgress?.({
+      status: 'loading_model',
+      ratio: r,
+      message: lp.file
+        ? `Mengunduh: ${lp.file}`
+        : lp.status || 'Memuat model…',
+    })
+  })
+
+  onProgress?.({
+    status: 'extracting_audio',
+    ratio: 0.45,
+    message: 'Mengekstrak audio…',
+  })
+  const audio = await extractAudioFloat32(file, (r) => {
+    onProgress?.({
+      status: 'extracting_audio',
+      ratio: 0.45 + r * 0.15,
+      message: 'Mengekstrak audio…',
+    })
+  })
+
+  // Limit very long audio for browser stability (~3 min @ 16k)
+  const maxSamples = 16000 * MAX_TRANSCRIBE_SEC
+  const clipped =
+    audio.length > maxSamples ? audio.subarray(0, maxSamples) : audio
+  if (audio.length >= maxSamples - 16000) {
+    onProgress?.({
+      status: 'transcribing',
+      ratio: 0.62,
+      message: 'Audio dipotong ke 3 menit pertama (batas browser)…',
+    })
+  }
+
+  onProgress?.({
+    status: 'transcribing',
+    ratio: 0.65,
+    message: 'Mentranskripsi dengan Whisper…',
+  })
+
+  const options: Record<string, unknown> = {
+    return_timestamps: true,
+    chunk_length_s: 30,
+    stride_length_s: 5,
+  }
+  if (language) {
+    options.language = language
+    options.task = 'transcribe'
+  }
+
+  const result = await asr(clipped, options)
+
+  let cues: SubtitleCue[] = []
+  if (result.chunks && result.chunks.length) {
+    cues = chunksToCues(result.chunks)
+  } else if (result.text) {
+    cues = [
+      {
+        id: 'cue_0',
+        startSec: 0,
+        endSec: Math.max(1, clipped.length / 16000),
+        text: result.text.trim(),
+      },
+    ]
+  }
+
+  cues = approximateWords(cues)
+
+  onProgress?.({
+    status: 'done',
+    ratio: 1,
+    message: `Selesai — ${cues.length} segmen`,
+  })
+
+  return cues
+}
+
+export function cuesToSrt(cues: SubtitleCue[]): string {
+  const fmt = (s: number) => {
+    const h = Math.floor(s / 3600)
+    const m = Math.floor((s % 3600) / 60)
+    const sec = Math.floor(s % 60)
+    const ms = Math.floor((s % 1) * 1000)
+    return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(sec).padStart(2, '0')},${String(ms).padStart(3, '0')}`
+  }
+  return cues
+    .map(
+      (c, i) =>
+        `${i + 1}\n${fmt(c.startSec)} --> ${fmt(c.endSec)}\n${c.text}\n`,
+    )
+    .join('\n')
+}

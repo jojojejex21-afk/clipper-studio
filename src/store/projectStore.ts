@@ -249,8 +249,23 @@ export function clearAnalysis(projectId: string): void {
   emit()
 }
 
+let analysesCache: AnalysisResult[] = []
+
+/**
+ * Used as a useSyncExternalStore snapshot, so it MUST return the same array
+ * reference until the contents change (a fresh array every call makes React
+ * loop forever: error #185).
+ */
 export function getAllAnalyses(): AnalysisResult[] {
-  return [...analysisMap.values()]
+  const cur = [...analysisMap.values()]
+  if (
+    cur.length === analysesCache.length &&
+    cur.every((v, i) => v === analysesCache[i])
+  ) {
+    return analysesCache
+  }
+  analysesCache = cur
+  return cur
 }
 
 

@@ -6,11 +6,10 @@ import {
   Captions,
   Layers,
   Share2,
-  Lock,
+  ClipboardList,
 } from 'lucide-react'
 import { FEATURE_CARDS } from '@/lib/constants'
 import { Card } from '@/components/ui/Card'
-import { Badge } from '@/components/ui/Badge'
 
 const iconMap: Record<string, React.ComponentType<{ className?: string }>> = {
   Upload,
@@ -19,6 +18,7 @@ const iconMap: Record<string, React.ComponentType<{ className?: string }>> = {
   Captions,
   Layers,
   Share2,
+  ClipboardList,
 }
 
 export function FeatureGrid() {
@@ -32,7 +32,7 @@ export function FeatureGrid() {
             Fitur Utama
           </h2>
           <p className="text-xs sm:text-sm text-cs-text-muted mt-0.5">
-            Dibuka secara bertahap sesuai roadmap
+            Ketuk fitur untuk membuka
           </p>
         </div>
       </div>
@@ -45,25 +45,12 @@ export function FeatureGrid() {
               key={feat.id}
               hover
               padding="md"
-              onClick={() => {
-                if (feat.available) {
-                  navigate(feat.path)
-                } else {
-                  window.alert(
-                    `${feat.title}\n\nFitur ini akan tersedia di Fase ${feat.phase}.\nSaat ini Anda berada di Fase 1 (Dashboard & Navigasi).`,
-                  )
-                }
-              }}
+              onClick={() => navigate(feat.path)}
               className="relative overflow-hidden"
             >
               <div className="flex items-start gap-3">
                 <div
-                  className={[
-                    'flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border',
-                    feat.available
-                      ? 'bg-cs-gold/15 border-cs-gold/30 text-cs-gold'
-                      : 'bg-cs-surface-2 border-cs-border text-cs-text-dim',
-                  ].join(' ')}
+                  className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border bg-cs-gold/15 border-cs-gold/30 text-cs-gold"
                 >
                   <Icon className="h-5 w-5" />
                 </div>
@@ -72,12 +59,6 @@ export function FeatureGrid() {
                     <h3 className="text-sm font-semibold text-cs-text">
                       {feat.title}
                     </h3>
-                    {!feat.available && (
-                      <Badge variant="muted">
-                        <Lock className="h-2.5 w-2.5" />
-                        Fase {feat.phase}
-                      </Badge>
-                    )}
                   </div>
                   <p className="text-xs text-cs-text-muted mt-1 leading-relaxed">
                     {feat.description}

@@ -1,6 +1,5 @@
-import { Menu, Bell, HelpCircle } from 'lucide-react'
+import { Menu } from 'lucide-react'
 import { APP_NAME } from '@/lib/constants'
-import { Button } from '@/components/ui/Button'
 
 interface HeaderProps {
   onMenuClick: () => void
@@ -24,33 +23,6 @@ export function Header({ onMenuClick, title }: HeaderProps) {
           <h1 className="text-sm sm:text-base font-semibold text-cs-text truncate">
             {title ?? APP_NAME}
           </h1>
-        </div>
-
-        <div className="flex items-center gap-1.5">
-          <Button
-            variant="ghost"
-            size="icon"
-            aria-label="Bantuan"
-            className="hidden sm:inline-flex"
-            onClick={() => {
-              // Placeholder: akan dihubungkan ke dokumentasi di fase berikutnya
-              window.alert(
-                'CLIPPER STUDIO\n\nFase 1 aktif: Dashboard & Navigasi.\nFitur AI, upload, dan editor akan dibuka bertahap sesuai roadmap.',
-              )
-            }}
-          >
-            <HelpCircle className="h-5 w-5" />
-          </Button>
-          <Button
-            variant="ghost"
-            size="icon"
-            aria-label="Notifikasi"
-            onClick={() => {
-              window.alert('Belum ada notifikasi.')
-            }}
-          >
-            <Bell className="h-5 w-5" />
-          </Button>
         </div>
       </div>
     </header>

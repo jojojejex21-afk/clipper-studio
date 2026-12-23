@@ -1,7 +1,7 @@
 import type { FeatureCard, NavItem } from '@/types'
 
 export const APP_NAME = 'CLIPPER STUDIO'
-export const APP_VERSION = '0.8.0-phase8'
+export const APP_VERSION = '0.9.0'
 export const APP_TAGLINE = 'AI Auto Clipper & Professional Video Editor'
 
 export const MAX_UPLOAD_BYTES = 200 * 1024 * 1024
@@ -39,6 +39,15 @@ export const NAV_ITEMS: NavItem[] = [
     available: true,
   },
   {
+    id: 'brief',
+    label: 'Brief',
+    path: '/brief',
+    icon: 'ClipboardList',
+    description: 'Aturan kampanye & cek klip',
+    phase: 9,
+    available: true,
+  },
+  {
     id: 'auto-clip',
     label: 'Auto Clip',
     path: '/auto-clip',
@@ -61,7 +70,7 @@ export const NAV_ITEMS: NavItem[] = [
     label: 'Export',
     path: '/export',
     icon: 'Download',
-    description: 'Export 9:16 WebM/MP4 pipeline',
+    description: 'Export 9:16 ke WebM',
     phase: 7,
     available: true,
   },
@@ -105,6 +114,15 @@ export const FEATURE_CARDS: FeatureCard[] = [
     phase: 4,
     available: true,
     path: '/auto-clip',
+  },
+  {
+    id: 'brief',
+    title: 'Brief Kampanye',
+    description: 'Tempel brief Clippo: aturan, checklist, teks komentar, dan cek klip.',
+    icon: 'ClipboardList',
+    phase: 9,
+    available: true,
+    path: '/brief',
   },
   {
     id: 'subtitle',

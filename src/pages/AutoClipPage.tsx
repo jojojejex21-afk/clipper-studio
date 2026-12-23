@@ -6,6 +6,7 @@ import {
   AlertTriangle,
   Info,
   Film,
+  ClipboardList,
 } from 'lucide-react'
 import { useNavigate } from 'react-router-dom'
 import { Card } from '@/components/ui/Card'
@@ -16,6 +17,9 @@ import { EnergySparkline } from '@/components/autoclip/EnergySparkline'
 import { useProjects } from '@/hooks/useProjects'
 import { useFFmpeg } from '@/hooks/useFFmpeg'
 import { analyzeMoments } from '@/services/momentEngine'
+import { parseBrief } from '@/services/briefParser'
+import { loadBrief } from '@/services/briefStore'
+import { focusRange, initTimelineFromProject } from '@/services/timeline'
 import type {
   AnalysisProgress,
   ClipCandidate,
@@ -31,6 +35,13 @@ const PRESETS: { value: ClipDurationPreset; label: string }[] = [
   { value: 'auto', label: 'Otomatis' },
 ]
 
+/** Smallest preset that satisfies the brief's minimum length. */
+function presetFromBrief(minSec: number | null): ClipDurationPreset | null {
+  if (!minSec) return null
+  const opts: ClipDurationPreset[] = [30, 45, 60, 90]
+  return opts.find((o) => typeof o === 'number' && o >= minSec) ?? 90
+}
+
 export function AutoClipPage() {
   const navigate = useNavigate()
   const {
@@ -40,13 +51,23 @@ export function AutoClipPage() {
     setAnalysis,
     setProcessedBlob,
     update,
+    getSubtitleTrack,
+    getOverlays,
+    setTimelineState,
   } = useProjects()
   const { loadState, load, runTrim } = useFFmpeg()
 
   const [projectId, setProjectId] = useState<string>(
     readyProjects[0]?.id ?? '',
   )
-  const [preset, setPreset] = useState<ClipDurationPreset>(60)
+  const brief = useMemo(() => {
+    const t = loadBrief().text
+    return t.trim() ? parseBrief(t) : null
+  }, [])
+  const [preset, setPreset] = useState<ClipDurationPreset>(
+    () => presetFromBrief(brief?.minDurationSec ?? null) ?? 60,
+  )
+  const [autoSubtitle, setAutoSubtitle] = useState(true)
   const [enableScene, setEnableScene] = useState(true)
   const [analyzing, setAnalyzing] = useState(false)
   const [progress, setProgress] = useState<AnalysisProgress | null>(null)
@@ -135,6 +156,25 @@ export function AutoClipPage() {
     }
   }
 
+  const openInEditor = (clip: ClipCandidate) => {
+    if (!project?.metadata) return
+    const base = initTimelineFromProject(
+      project.id,
+      project.metadata.durationSec,
+      project.title,
+      getSubtitleTrack(project.id)?.cues ?? [],
+      getOverlays(project.id),
+    )
+    setTimelineState(project.id, focusRange(base, clip.startSec, clip.endSec))
+    navigate('/editor', {
+      state: {
+        projectId: project.id,
+        autoSubtitle,
+        language: brief?.language && /ingg|english/i.test(brief.language) ? 'en' : 'id',
+      },
+    })
+  }
+
   const handleExport = async (clip: ClipCandidate) => {
     if (!project) return
     const file = getFile(project.id)
@@ -186,6 +226,34 @@ export function AutoClipPage() {
           </p>
         </div>
       </Card>
+
+      {brief && (
+        <Card padding="md" className="border-cs-gold/30">
+          <div className="flex items-start gap-2">
+            <ClipboardList className="h-4 w-4 text-cs-gold shrink-0 mt-0.5" />
+            <div className="text-xs text-cs-text-muted leading-relaxed space-y-1">
+              <p className="text-cs-text font-medium">Mengikuti brief kampanye</p>
+              {brief.minDurationSec && (
+                <p>Durasi klip dipilih agar cukup sampai detik {brief.minDurationSec}.</p>
+              )}
+              {brief.segments
+                .filter((x) => x.mustKeep)
+                .map((x) => (
+                  <p key={x.fromSec}>
+                    Detik {x.fromSec}–{x.toSec} jangan di-cut.
+                  </p>
+                ))}
+              <button
+                type="button"
+                className="text-cs-gold underline"
+                onClick={() => navigate('/brief')}
+              >
+                Lihat atau ubah brief
+              </button>
+            </div>
+          </div>
+        </Card>
+      )}
 
       {readyProjects.length === 0 ? (
         <Card padding="lg" className="text-center space-y-3">
@@ -268,6 +336,18 @@ export function AutoClipPage() {
                   ].join(' ')}
                 />
               </button>
+            </label>
+
+            <label className="flex items-center justify-between gap-3 py-1">
+              <span className="text-sm text-cs-text">
+                Buat subtitle &amp; hook otomatis saat dibuka di Editor
+              </span>
+              <input
+                type="checkbox"
+                checked={autoSubtitle}
+                onChange={(e) => setAutoSubtitle(e.target.checked)}
+                className="accent-cs-gold h-4 w-4"
+              />
             </label>
 
             <div className="flex flex-wrap gap-2">
@@ -370,6 +450,7 @@ export function AutoClipPage() {
                     busy={exportingId === c.id}
                     onPreview={() => handlePreview(c)}
                     onExport={() => handleExport(c)}
+                    onOpenEditor={() => openInEditor(c)}
                   />
                 ))}
               </div>

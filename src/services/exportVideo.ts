@@ -12,6 +12,7 @@ import type {
   VideoFx,
 } from '@/types'
 import { DEFAULT_SUBTITLE_STYLE, DEFAULT_VIDEO_FX } from '@/types'
+import { findActiveCue, layoutWords } from '@/services/subtitleLayout'
 
 export type ExportSettings = {
   width: number
@@ -169,7 +170,71 @@ export function buildExportPlan(input: {
     })
   }
 
+  // Output starts at the first video clip (e.g. a clip cut from minute 12)
+  const t0 = segments[0].startSec
+  if (t0 > 0.01) {
+    return {
+      segments: segments.map((g) => ({ ...g, startSec: g.startSec - t0 })),
+      cues: outCues
+        .filter((c) => c.endSec > t0)
+        .map((c) => ({
+          ...c,
+          startSec: Math.max(0, c.startSec - t0),
+          endSec: c.endSec - t0,
+          words: c.words?.map((w) => ({
+            ...w,
+            startSec: w.startSec - t0,
+            endSec: w.endSec - t0,
+          })),
+        })),
+      overlays: outOverlays
+        .filter((o) => o.endSec === null || o.endSec > t0)
+        .map((o) => ({
+          ...o,
+          startSec: Math.max(0, o.startSec - t0),
+          endSec: o.endSec === null ? null : o.endSec - t0,
+        })),
+      totalSec: totalSec - t0,
+      muted,
+    }
+  }
+
   return { segments, cues: outCues, overlays: outOverlays, totalSec, muted }
+}
+
+function rrect(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  r: number,
+) {
+  ctx.beginPath()
+  if (typeof ctx.roundRect === 'function') ctx.roundRect(x, y, w, h, r)
+  else ctx.rect(x, y, w, h)
+  ctx.fill()
+}
+
+function wrapText(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  maxW: number,
+): string[] {
+  const words = text.split(/\s+/).filter(Boolean)
+  const lines: string[] = []
+  let cur = ''
+  for (const w of words) {
+    const next = cur ? `${cur} ${w}` : w
+    if (cur && ctx.measureText(next).width > maxW) {
+      lines.push(cur)
+      cur = w
+    } else {
+      cur = next
+    }
+  }
+  if (cur) lines.push(cur)
+  return lines.length ? lines : ['']
 }
 
 function drawSubtitles(
@@ -180,48 +245,70 @@ function drawSubtitles(
   cw: number,
   ch: number,
 ) {
-  const active = cues.find((c) => t >= c.startSec && t < c.endSec)
+  const active = findActiveCue(cues, t)
   if (!active) return
+  const words = layoutWords(active, t, style)
+  if (!words.length) return
 
-  const fontSize = Math.round(style.fontSize * (cw / 720))
-  ctx.font = `600 ${fontSize}px ${style.fontFamily}`
-  ctx.textAlign = 'center'
+  const scale = cw / 720
+  const fontSize = Math.round(style.fontSize * scale)
+  ctx.save()
+  ctx.font = `${style.fontWeight ?? 700} ${fontSize}px ${style.fontFamily}`
+  ctx.textAlign = 'left'
   ctx.textBaseline = 'middle'
+  ctx.lineJoin = 'round'
 
-  let y = ch * 0.88
-  if (style.position === 'top') y = ch * 0.12
-  if (style.position === 'center') y = ch * 0.5
-
-  const padding = 12
-  const text = active.text
-  const metrics = ctx.measureText(text)
-  const tw = metrics.width + padding * 2
-  const th = fontSize * 1.4
-  const x = cw / 2
-
-  ctx.fillStyle = style.backgroundColor
-  ctx.fillRect(x - tw / 2, y - th / 2, tw, th)
-
-  if (active.words && active.words.length) {
-    // word-by-word approximate layout
-    const words = active.words
-    const full = words.map((w) => w.word).join(' ')
-    const totalW = ctx.measureText(full).width
-    let cx = x - totalW / 2
-    for (const w of words) {
-      const on = t >= w.startSec && t < w.endSec
-      ctx.fillStyle = on ? style.highlightColor : style.color
-      const ww = ctx.measureText(w.word + ' ').width
-      ctx.fillText(w.word, cx + ctx.measureText(w.word).width / 2, y)
-      cx += ww
+  const space = ctx.measureText(' ').width
+  const maxW = cw * 0.88
+  type Item = { text: string; on: boolean; w: number }
+  const items: Item[] = words.map((w) => ({ ...w, w: ctx.measureText(w.text).width }))
+  const lines: Item[][] = [[]]
+  let lineW = 0
+  for (const it of items) {
+    const cur = lines[lines.length - 1]
+    const add = (cur.length ? space : 0) + it.w
+    if (cur.length && lineW + add > maxW) {
+      lines.push([it])
+      lineW = it.w
+    } else {
+      cur.push(it)
+      lineW += add
     }
-  } else {
-    ctx.fillStyle = style.color
-    ctx.shadowColor = style.outlineColor
-    ctx.shadowBlur = style.shadow ? 4 : 0
-    ctx.fillText(text, x, y)
-    ctx.shadowBlur = 0
   }
+
+  const lineH = fontSize * 1.25
+  const blockH = lines.length * lineH
+  const yc =
+    (style.position === 'top' ? 0.14 : style.position === 'center' ? 0.5 : 0.78) * ch
+  const hasBg = !!style.backgroundColor && style.backgroundColor !== 'transparent'
+  const pad = fontSize * 0.3
+
+  lines.forEach((line, li) => {
+    const w = line.reduce((a, it, i) => a + it.w + (i ? space : 0), 0)
+    let x = (cw - w) / 2
+    const y = yc - blockH / 2 + li * lineH + lineH / 2
+    if (hasBg) {
+      ctx.fillStyle = style.backgroundColor
+      rrect(ctx, x - pad * 1.5, y - lineH / 2, w + pad * 3, lineH, fontSize * 0.35)
+    }
+    for (const it of line) {
+      if (style.shadow) {
+        ctx.shadowColor = 'rgba(0,0,0,0.85)'
+        ctx.shadowBlur = 6 * scale
+        ctx.shadowOffsetY = 2 * scale
+      }
+      if (style.outlineWidth > 0) {
+        ctx.lineWidth = style.outlineWidth * scale * 2
+        ctx.strokeStyle = style.outlineColor
+        ctx.strokeText(it.text, x, y)
+      }
+      ctx.fillStyle = it.on ? style.highlightColor : style.color
+      ctx.fillText(it.text, x, y)
+      ctx.shadowColor = 'transparent'
+      x += it.w + space
+    }
+  })
+  ctx.restore()
 }
 
 function drawOverlays(
@@ -231,23 +318,76 @@ function drawOverlays(
   cw: number,
   ch: number,
 ) {
+  const scale = cw / 720
   for (const o of items) {
     if (!o.visible) continue
     if (t < o.startSec) continue
     if (o.endSec !== null && t >= o.endSec) continue
-    const x = (o.x / 100) * cw
-    const y = (o.y / 100) * ch
-    const size = o.fontSize * (cw / 720) * o.scale
+
+    const size = o.fontSize * scale * o.scale
+    const family = o.fontFamily ?? 'Inter, system-ui, sans-serif'
+    const text = o.uppercase ? o.text.toUpperCase() : o.text
+
     ctx.save()
     ctx.globalAlpha = o.opacity
-    ctx.fillStyle = o.color
-    ctx.font = `${o.kind === 'title' ? 700 : 500} ${size}px Inter, system-ui, sans-serif`
+    ctx.font = `${o.fontWeight ?? (o.kind === 'title' ? 700 : 600)} ${size}px ${family}`
     ctx.textAlign = 'center'
     ctx.textBaseline = 'middle'
-    ctx.shadowColor = 'rgba(0,0,0,0.7)'
-    ctx.shadowBlur = 3
-    ctx.fillText(o.text, x, y)
+    ctx.lineJoin = 'round'
+
+    const lines = wrapText(ctx, text, cw * 0.8)
+    const lineH = size * 1.2
+    const blockH = lines.length * lineH
+    const maxLine = Math.max(...lines.map((l) => ctx.measureText(l).width))
+    const x = (o.x / 100) * cw
+    const yc = (o.y / 100) * ch
+
+    if (o.background) {
+      const px = size * 0.5
+      const py = size * 0.2
+      ctx.fillStyle = o.background
+      rrect(
+        ctx,
+        x - maxLine / 2 - px,
+        yc - blockH / 2 - py,
+        maxLine + px * 2,
+        blockH + py * 2,
+        size * 0.3,
+      )
+    }
+
+    lines.forEach((l, i) => {
+      const y = yc - blockH / 2 + i * lineH + lineH / 2
+      if (o.outlineWidth && o.outlineWidth > 0) {
+        ctx.lineWidth = o.outlineWidth * scale * 2
+        ctx.strokeStyle = o.outlineColor ?? '#000'
+        ctx.strokeText(l, x, y)
+      } else if (!o.background) {
+        ctx.shadowColor = 'rgba(0,0,0,0.8)'
+        ctx.shadowBlur = 3
+      }
+      ctx.fillStyle = o.color
+      ctx.fillText(l, x, y)
+      ctx.shadowColor = 'transparent'
+    })
     ctx.restore()
+  }
+}
+
+/** Make sure web fonts used by subtitles/overlays are ready before drawing. */
+async function loadFonts(style: SubtitleStyle, items: OverlayItem[]) {
+  const families = new Set<string>([style.fontFamily])
+  for (const o of items) if (o.fontFamily) families.add(o.fontFamily)
+  try {
+    await Promise.all(
+      [...families].flatMap((f) => [
+        document.fonts.load(`400 32px ${f}`),
+        document.fonts.load(`700 32px ${f}`),
+        document.fonts.load(`900 32px ${f}`),
+      ]),
+    )
+  } catch {
+    /* fall back to default fonts */
   }
 }
 
@@ -357,6 +497,8 @@ export async function exportComposition(options: {
       fallbackStartSec: settings.startSec,
       fallbackMaxSec: settings.maxDurationSec,
     })
+
+    await loadFonts(style, plan.overlays)
 
     const canvas = document.createElement('canvas')
     canvas.width = settings.width

@@ -4,16 +4,17 @@ import {
   Upload,
   Scissors,
   Clapperboard,
+  ClipboardList,
   Download,
   Settings,
   X,
   Film,
 } from 'lucide-react'
 import { NAV_ITEMS, APP_NAME, APP_VERSION } from '@/lib/constants'
-import { Badge } from '@/components/ui/Badge'
 
 const iconMap: Record<string, React.ComponentType<{ className?: string }>> = {
   LayoutDashboard,
+  ClipboardList,
   Upload,
   Scissors,
   Clapperboard,
@@ -85,38 +86,19 @@ export function Sidebar({ open, onClose }: SidebarProps) {
                 className={({ isActive }) =>
                   [
                     'group flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm transition-all',
-                    item.available
-                      ? isActive
-                        ? 'bg-cs-gold/10 text-cs-gold border border-cs-gold/25'
-                        : 'text-cs-text-muted hover:text-cs-text hover:bg-cs-surface-2 border border-transparent'
-                      : 'text-cs-text-dim cursor-not-allowed opacity-60 border border-transparent',
+                    isActive
+                      ? 'bg-cs-gold/10 text-cs-gold border border-cs-gold/25'
+                      : 'text-cs-text-muted hover:text-cs-text hover:bg-cs-surface-2 border border-transparent',
                   ].join(' ')
                 }
-                onClickCapture={(e) => {
-                  if (!item.available) e.preventDefault()
-                }}
               >
                 <Icon className="h-4.5 w-4.5 shrink-0" />
                 <span className="flex-1 font-medium truncate">{item.label}</span>
-                {!item.available && (
-                  <Badge variant="muted" className="text-[9px] px-1.5">
-                    F{item.phase}
-                  </Badge>
-                )}
               </NavLink>
             )
           })}
         </nav>
 
-        {/* Footer */}
-        <div className="px-4 py-4 border-t border-cs-border shrink-0">
-          <div className="rounded-xl bg-cs-bg border border-cs-border p-3">
-            <p className="text-xs font-medium text-cs-text">Target Rp0</p>
-            <p className="text-[11px] text-cs-text-dim mt-0.5 leading-relaxed">
-              Open-source · Local processing · Tanpa API berbayar
-            </p>
-          </div>
-        </div>
       </aside>
     </>
   )

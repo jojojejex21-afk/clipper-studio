@@ -14,6 +14,8 @@ export type ExtractOptions = {
   sampleRate: number
   /** Only read the first N seconds (null = whole file) */
   maxSeconds?: number | null
+  /** Start reading at this position (fast seek) */
+  startSec?: number
   signal?: AbortSignal
 }
 
@@ -24,7 +26,7 @@ function assertNotAborted(signal?: AbortSignal) {
 /** Mono Float32 PCM in [-1, 1] at `sampleRate`. */
 export async function extractMonoPcm(
   file: File,
-  { sampleRate, maxSeconds = null, signal }: ExtractOptions,
+  { sampleRate, maxSeconds = null, startSec = 0, signal }: ExtractOptions,
 ): Promise<Float32Array> {
   assertNotAborted(signal)
   const ffmpeg = await getFFmpeg()
@@ -39,7 +41,9 @@ export async function extractMonoPcm(
     await ffmpeg.mount(FFFSType.WORKERFS, { files: [file] }, mountDir)
     mounted = true
 
-    const args = ['-i', `${mountDir}/${file.name}`]
+    const args: string[] = []
+    if (startSec > 0) args.push('-ss', String(startSec))
+    args.push('-i', `${mountDir}/${file.name}`)
     if (maxSeconds != null) args.push('-t', String(maxSeconds))
     args.push('-vn', '-ac', '1', '-ar', String(sampleRate), '-f', 's16le', outName)
 

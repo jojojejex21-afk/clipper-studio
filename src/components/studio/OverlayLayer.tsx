@@ -1,3 +1,4 @@
+import { useContainerScale } from '@/hooks/useContainerScale'
 import type { OverlayItem } from '@/types'
 
 interface OverlayLayerProps {
@@ -13,8 +14,10 @@ export function OverlayLayer({
   onSelect,
   selectedId,
 }: OverlayLayerProps) {
+  const [ref, scale] = useContainerScale<HTMLDivElement>()
+
   return (
-    <>
+    <div ref={ref} className="pointer-events-none absolute inset-0">
       {items
         .filter((o) => o.visible)
         .filter(
@@ -22,34 +25,50 @@ export function OverlayLayer({
             currentTime >= o.startSec &&
             (o.endSec === null || currentTime < o.endSec),
         )
-        .map((o) => (
-          <button
-            key={o.id}
-            type="button"
-            onClick={(e) => {
-              e.stopPropagation()
-              onSelect?.(o.id)
-            }}
-            className={[
-              'absolute -translate-x-1/2 -translate-y-1/2 cursor-pointer select-none',
-              selectedId === o.id ? 'ring-2 ring-cs-gold rounded' : '',
-            ].join(' ')}
-            style={{
-              left: `${o.x}%`,
-              top: `${o.y}%`,
-              transform: `translate(-50%, -50%) scale(${o.scale})`,
-              color: o.color,
-              fontSize: o.fontSize,
-              opacity: o.opacity,
-              textShadow: '0 1px 3px rgba(0,0,0,0.8)',
-              fontWeight: o.kind === 'title' ? 700 : 500,
-              maxWidth: '80%',
-              textAlign: 'center',
-            }}
-          >
-            {o.text}
-          </button>
-        ))}
-    </>
+        .map((o) => {
+          const size = o.fontSize * scale
+          return (
+            <button
+              key={o.id}
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation()
+                onSelect?.(o.id)
+              }}
+              className={[
+                'pointer-events-auto absolute cursor-pointer select-none',
+                selectedId === o.id ? 'ring-2 ring-cs-gold' : '',
+              ].join(' ')}
+              style={{
+                left: `${o.x}%`,
+                top: `${o.y}%`,
+                transform: `translate(-50%, -50%) scale(${o.scale})`,
+                color: o.color,
+                fontSize: size,
+                fontFamily: o.fontFamily ?? 'Inter, system-ui, sans-serif',
+                fontWeight: o.fontWeight ?? (o.kind === 'title' ? 700 : 600),
+                opacity: o.opacity,
+                maxWidth: '80%',
+                textAlign: 'center',
+                lineHeight: 1.2,
+                background: o.background,
+                padding: o.background ? `${size * 0.2}px ${size * 0.5}px` : undefined,
+                borderRadius: o.background ? size * 0.3 : undefined,
+                WebkitTextStroke:
+                  o.outlineWidth && o.outlineWidth > 0
+                    ? `${o.outlineWidth * scale * 2}px ${o.outlineColor ?? '#000'}`
+                    : undefined,
+                paintOrder: 'stroke fill',
+                textShadow:
+                  !o.background && !o.outlineWidth
+                    ? '0 1px 3px rgba(0,0,0,0.8)'
+                    : undefined,
+              }}
+            >
+              {o.uppercase ? o.text.toUpperCase() : o.text}
+            </button>
+          )
+        })}
+    </div>
   )
 }

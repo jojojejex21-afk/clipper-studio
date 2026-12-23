@@ -190,3 +190,37 @@ export function updateFx(state: TimelineState, patch: Partial<VideoFx>): Timelin
 export function fxToCssFilter(fx: VideoFx): string {
   return `brightness(${fx.brightness}%) contrast(${fx.contrast}%) saturate(${fx.saturation}%)`
 }
+
+/**
+ * Keep only [startSec, endSec] of the source on the timeline (video + audio
+ * clips); subtitle/overlay clips outside the range are dropped. Timeline time
+ * stays equal to source time, so the playhead and cues keep lining up.
+ */
+export function focusRange(
+  state: TimelineState,
+  startSec: number,
+  endSec: number,
+): TimelineState {
+  const s = Math.max(0, startSec)
+  const e = Math.max(s + 0.1, endSec)
+  const clips = state.clips
+    .map((c) => {
+      if (c.sourceType !== 'video' && c.sourceType !== 'audio') return c
+      const start = Math.max(s, c.startSec)
+      const end = Math.min(e, c.startSec + c.durationSec)
+      if (end - start < 0.1) return c
+      return {
+        ...c,
+        startSec: start,
+        sourceOffsetSec: c.sourceOffsetSec + (start - c.startSec),
+        durationSec: end - start,
+      }
+    })
+    .filter(
+      (c) =>
+        c.sourceType === 'video' ||
+        c.sourceType === 'audio' ||
+        (c.startSec + c.durationSec > s && c.startSec < e),
+    )
+  return { ...state, clips }
+}

@@ -1,24 +1,14 @@
-import { useRef } from 'react'
+import { useNavigate } from 'react-router-dom'
 import { HeroBanner } from '@/components/dashboard/HeroBanner'
-import { QuickStats } from '@/components/dashboard/QuickStats'
 import { FeatureGrid } from '@/components/dashboard/FeatureGrid'
-import { RoadmapProgress } from '@/components/dashboard/RoadmapProgress'
 
 export function DashboardPage() {
-  const featuresRef = useRef<HTMLDivElement>(null)
-
-  const scrollToFeatures = () => {
-    featuresRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })
-  }
+  const navigate = useNavigate()
 
   return (
     <div className="space-y-6 sm:space-y-8">
-      <HeroBanner onStart={scrollToFeatures} />
-      <QuickStats />
-      <div ref={featuresRef}>
-        <FeatureGrid />
-      </div>
-      <RoadmapProgress />
+      <HeroBanner onStart={() => navigate('/import')} />
+      <FeatureGrid />
     </div>
   )
 }

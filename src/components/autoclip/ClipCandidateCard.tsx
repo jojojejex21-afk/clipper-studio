@@ -1,4 +1,4 @@
-import { Play, Scissors, Sparkles } from 'lucide-react'
+import { Play, Scissors, Sparkles, Clapperboard } from 'lucide-react'
 import type { ClipCandidate } from '@/types'
 import { Card } from '@/components/ui/Card'
 import { Badge } from '@/components/ui/Badge'
@@ -10,6 +10,7 @@ interface ClipCandidateCardProps {
   busy?: boolean
   onPreview: () => void
   onExport: () => void
+  onOpenEditor: () => void
 }
 
 export function ClipCandidateCard({
@@ -17,6 +18,7 @@ export function ClipCandidateCard({
   busy,
   onPreview,
   onExport,
+  onOpenEditor,
 }: ClipCandidateCardProps) {
   return (
     <Card padding="md" className="flex flex-col gap-3">
@@ -47,7 +49,16 @@ export function ClipCandidateCard({
         <Badge variant="gold">score {clip.score.toFixed(2)}</Badge>
       </div>
 
-      <div className="flex gap-2 mt-auto">
+      <div className="flex flex-wrap gap-2 mt-auto">
+        <Button
+          variant="primary"
+          size="sm"
+          leftIcon={<Clapperboard className="h-3.5 w-3.5" />}
+          onClick={onOpenEditor}
+          disabled={busy}
+        >
+          Buka di Editor
+        </Button>
         <Button
           variant="secondary"
           size="sm"
@@ -58,7 +69,7 @@ export function ClipCandidateCard({
           Preview
         </Button>
         <Button
-          variant="primary"
+          variant="outline"
           size="sm"
           leftIcon={<Scissors className="h-3.5 w-3.5" />}
           onClick={onExport}

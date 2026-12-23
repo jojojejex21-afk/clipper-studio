@@ -1,4 +1,4 @@
-import { Film, ArrowRight, Zap } from 'lucide-react'
+import { Film, ArrowRight } from 'lucide-react'
 import { Button } from '@/components/ui/Button'
 import { APP_TAGLINE } from '@/lib/constants'
 
@@ -25,12 +25,6 @@ export function HeroBanner({ onStart }: HeroBannerProps) {
         </div>
 
         <div className="flex-1 min-w-0">
-          <div className="flex items-center gap-2 mb-1.5">
-            <span className="inline-flex items-center gap-1 text-[11px] font-medium text-cs-gold bg-cs-gold/10 border border-cs-gold/25 px-2 py-0.5 rounded-md">
-              <Zap className="h-3 w-3" />
-              Fase 8 Aktif
-            </span>
-          </div>
           <h2 className="text-xl sm:text-2xl font-bold text-cs-text tracking-tight">
             Selamat datang di CLIPPER STUDIO
           </h2>
@@ -47,7 +41,7 @@ export function HeroBanner({ onStart }: HeroBannerProps) {
             rightIcon={<ArrowRight className="h-4 w-4" />}
             onClick={onStart}
           >
-            Mulai Eksplorasi
+            Mulai Import Video
           </Button>
         </div>
       </div>

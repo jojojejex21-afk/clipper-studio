@@ -14,7 +14,7 @@ import {
   Download,
   AlertTriangle,
 } from 'lucide-react'
-import { useNavigate } from 'react-router-dom'
+import { useLocation, useNavigate } from 'react-router-dom'
 import { Card } from '@/components/ui/Card'
 import { Button } from '@/components/ui/Button'
 import { Badge } from '@/components/ui/Badge'
@@ -24,7 +24,13 @@ import { TimelinePanel } from '@/components/timeline/TimelinePanel'
 import { useProjects } from '@/hooks/useProjects'
 import { useHistory } from '@/hooks/useHistory'
 import { transcribeFile, cuesToSrt, isWhisperReady } from '@/services/whisper'
-import { createOverlay, suggestOverlays } from '@/services/overlays'
+import {
+  createOverlay,
+  createHook,
+  suggestHooks,
+  suggestOverlays,
+} from '@/services/overlays'
+import { FONT_OPTIONS, SUBTITLE_PRESETS, HOOK_PRESETS } from '@/lib/styles'
 import {
   initTimelineFromProject,
   splitClip,
@@ -40,6 +46,12 @@ import { formatDuration } from '@/services/ffmpeg'
 
 export function EditorPage() {
   const navigate = useNavigate()
+  const location = useLocation()
+  const navState = (location.state ?? {}) as {
+    projectId?: string
+    autoSubtitle?: boolean
+    language?: 'id' | 'en'
+  }
   const {
     readyProjects,
     getFile,
@@ -56,7 +68,9 @@ export function EditorPage() {
     getTimelineState,
   } = useProjects()
 
-  const [projectId, setProjectId] = useState(readyProjects[0]?.id ?? '')
+  const [projectId, setProjectId] = useState(
+    navState.projectId ?? readyProjects[0]?.id ?? '',
+  )
   const project =
     readyProjects.find((p) => p.id === projectId) ?? readyProjects[0]
   const effectiveId = project?.id ?? ''
@@ -79,10 +93,15 @@ export function EditorPage() {
   const [busy, setBusy] = useState(false)
   const [progress, setProgress] = useState<{ ratio: number; message: string } | null>(null)
   const [error, setError] = useState<string | null>(null)
-  const [language, setLanguage] = useState<'id' | 'en' | 'auto'>('id')
+  const [language, setLanguage] = useState<'id' | 'en' | 'auto'>(
+    navState.language ?? 'id',
+  )
   const [selectedOverlay, setSelectedOverlay] = useState<string | null>(null)
   const videoRef = useRef<HTMLVideoElement>(null)
   const rafRef = useRef<number>(0)
+  // Playable range (first→last video clip) and one-shot auto subtitle flag
+  const clipRangeRef = useRef({ start: 0, end: 0 })
+  const autoRef = useRef(!!navState.autoSubtitle)
 
   // Init timeline when project changes
   useEffect(() => {
@@ -99,13 +118,31 @@ export function EditorPage() {
       )
     resetTimeline(tl)
     setSelectedClipId(null)
-    setCurrentTime(0)
+    const vids = tl.clips
+      .filter((c) => c.sourceType === 'video')
+      .sort((a, b) => a.startSec - b.startSec)
+    const t0 = vids[0]?.startSec ?? 0
+    clipRangeRef.current = {
+      start: t0,
+      end: vids.reduce((m, c) => Math.max(m, c.startSec + c.durationSec), 0),
+    }
+    setCurrentTime(t0)
+    if (videoRef.current) videoRef.current.currentTime = t0
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [project?.id])
 
   // Keep an up-to-date snapshot for Export (split/trim/delete/move must be rendered)
   useEffect(() => {
     if (timeline && timeline.projectId) setTimelineState(timeline.projectId, timeline)
+    if (timeline) {
+      const vids = timeline.clips.filter((c) => c.sourceType === 'video')
+      if (vids.length) {
+        clipRangeRef.current = {
+          start: Math.min(...vids.map((c) => c.startSec)),
+          end: Math.max(...vids.map((c) => c.startSec + c.durationSec)),
+        }
+      }
+    }
   }, [timeline, setTimelineState])
 
   // Sync playhead
@@ -116,7 +153,15 @@ export function EditorPage() {
     }
     const tick = () => {
       const v = videoRef.current
-      if (v) setCurrentTime(v.currentTime)
+      if (v) {
+        setCurrentTime(v.currentTime)
+        const end = clipRangeRef.current.end
+        // Stop at the end of the clip instead of playing the rest of the source
+        if (end > 0 && v.currentTime >= end) {
+          v.pause()
+          setCurrentTime(end)
+        }
+      }
       rafRef.current = requestAnimationFrame(tick)
     }
     rafRef.current = requestAnimationFrame(tick)
@@ -136,7 +181,11 @@ export function EditorPage() {
     const v = videoRef.current
     if (!v) return
     if (v.paused) {
-      void v.play()
+      const { start, end } = clipRangeRef.current
+      if (end > 0 && (v.currentTime >= end - 0.05 || v.currentTime < start - 0.05)) {
+        v.currentTime = start
+      }
+      void v.play().catch(() => setError('Video tidak bisa diputar di browser ini.'))
       setPlaying(true)
     } else {
       v.pause()
@@ -177,6 +226,12 @@ export function EditorPage() {
     setTimeline(trimClip(timeline, selectedClipId, edge, currentTime))
   }
 
+  /** Timeline position where the first video clip starts (hook goes here) */
+  const clipStart = (): number =>
+    timeline?.clips
+      .filter((c) => c.sourceType === 'video')
+      .sort((a, b) => a.startSec - b.startSec)[0]?.startSec ?? 0
+
   const runTranscribe = async () => {
     if (!project) return
     const file = getFile(project.id)
@@ -187,10 +242,22 @@ export function EditorPage() {
     setBusy(true)
     setError(null)
     try {
+      // Only transcribe the part that is actually on the timeline (much faster)
+      const vclip = timeline?.clips
+        .filter((c) => c.sourceType === 'video')
+        .sort((a, b) => a.startSec - b.startSec)[0]
+      const range = vclip
+        ? {
+            startSec: vclip.sourceOffsetSec,
+            maxSec: Math.min(vclip.durationSec, 180),
+          }
+        : undefined
+
       const cues = await transcribeFile(
         file,
         language === 'auto' ? null : language,
         (p) => setProgress({ ratio: p.ratio, message: p.message }),
+        range,
       )
       setSubtitleTrack({
         projectId: project.id,
@@ -199,6 +266,16 @@ export function EditorPage() {
         style: track?.style ?? { ...DEFAULT_SUBTITLE_STYLE },
         createdAt: new Date().toISOString(),
       })
+
+      // Hook appears automatically from the first spoken line
+      const hook = createHook(suggestHooks(cues, project.title)[0], clipStart())
+      const nextOverlays = [
+        ...getOverlays(project.id).filter((o) => o.kind !== 'hook'),
+        hook,
+      ]
+      setOverlays(project.id, nextOverlays)
+      setSelectedOverlay(hook.id)
+
       // Refresh timeline text clips
       if (timeline) {
         const next = initTimelineFromProject(
@@ -206,7 +283,7 @@ export function EditorPage() {
           project.metadata?.durationSec ?? timeline.durationSec,
           project.title,
           cues,
-          getOverlays(project.id),
+          nextOverlays,
         )
         next.fx = timeline.fx
         next.pxPerSec = timeline.pxPerSec
@@ -220,9 +297,17 @@ export function EditorPage() {
     }
   }
 
+  // Opened from Auto Clip: build subtitles + hook once the timeline is ready
+  useEffect(() => {
+    if (!timeline || !autoRef.current) return
+    autoRef.current = false
+    void runTranscribe()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [timeline])
+
   const applyAutoOverlays = () => {
     if (!project || !timeline) return
-    const suggested = suggestOverlays(project.title, project.sourceType)
+    const suggested = suggestOverlays(project.title, track?.cues ?? [], clipStart())
     setOverlays(project.id, suggested)
     const next = initTimelineFromProject(
       project.id,
@@ -330,6 +415,10 @@ export function EditorPage() {
               src={project.previewUrl}
               playsInline
               className="w-full max-h-[360px] origin-center transition-transform"
+              onLoadedMetadata={(e) => {
+                const t = clipRangeRef.current.start
+                if (t > 0) e.currentTarget.currentTime = t
+              }}
               onPlay={() => setPlaying(true)}
               onPause={() => setPlaying(false)}
               onEnded={() => setPlaying(false)}
@@ -553,6 +642,10 @@ export function EditorPage() {
             </Button>
           ) : null}
         </div>
+        <p className="text-[11px] text-cs-text-dim">
+          Subtitle hanya dibuat untuk bagian klip yang ada di timeline (maks 3 menit), jadi
+          potong dulu bagian yang Anda pakai agar prosesnya cepat.
+        </p>
         {progress && (
           <p className="text-[11px] text-cs-text-muted">
             {progress.message} ({Math.round(progress.ratio * 100)}%)
@@ -565,69 +658,132 @@ export function EditorPage() {
           </div>
         )}
         {track && (
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-            <label className="text-xs text-cs-text-muted">
-              Ukuran
-              <input
-                type="range"
-                min={14}
-                max={40}
-                value={style.fontSize}
-                onChange={(e) =>
-                  updateSubtitleStyle(effectiveId, {
-                    fontSize: Number(e.target.value),
-                  })
-                }
-                className="w-full accent-cs-gold mt-1"
-              />
-            </label>
-            <label className="text-xs text-cs-text-muted">
-              Warna
-              <input
-                type="color"
-                value={style.color}
-                onChange={(e) =>
-                  updateSubtitleStyle(effectiveId, { color: e.target.value })
-                }
-                className="mt-1 h-8 w-full rounded border border-cs-border bg-cs-bg"
-              />
-            </label>
-            <label className="text-xs text-cs-text-muted">
-              Highlight
-              <input
-                type="color"
-                value={style.highlightColor}
-                onChange={(e) =>
-                  updateSubtitleStyle(effectiveId, {
-                    highlightColor: e.target.value,
-                  })
-                }
-                className="mt-1 h-8 w-full rounded border border-cs-border bg-cs-bg"
-              />
-            </label>
-            <label className="text-xs text-cs-text-muted">
-              Posisi
-              <select
-                className="mt-1 w-full rounded-lg bg-cs-bg border border-cs-border px-2 py-1.5 text-sm text-cs-text"
-                value={style.position}
-                onChange={(e) =>
-                  updateSubtitleStyle(effectiveId, {
-                    position: e.target.value as SubtitleStyle['position'],
-                  })
-                }
-              >
-                <option value="bottom">Bawah</option>
-                <option value="center">Tengah</option>
-                <option value="top">Atas</option>
-              </select>
-            </label>
+          <div className="space-y-3">
+            <div>
+              <p className="text-xs text-cs-text-muted mb-1.5">Gaya siap pakai</p>
+              <div className="flex flex-wrap gap-1.5">
+                {SUBTITLE_PRESETS.map((pr) => (
+                  <button
+                    key={pr.id}
+                    type="button"
+                    onClick={() => updateSubtitleStyle(effectiveId, pr.style)}
+                    className="px-2.5 py-1 rounded-lg text-xs border border-cs-border text-cs-text-muted hover:text-cs-text hover:border-cs-gold/40"
+                  >
+                    {pr.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+              <label className="text-xs text-cs-text-muted col-span-2">
+                Font
+                <select
+                  className="mt-1 w-full rounded-lg bg-cs-bg border border-cs-border px-2 py-1.5 text-sm text-cs-text"
+                  value={style.fontFamily}
+                  onChange={(e) =>
+                    updateSubtitleStyle(effectiveId, { fontFamily: e.target.value })
+                  }
+                >
+                  {FONT_OPTIONS.map((f) => (
+                    <option key={f.label} value={f.value}>
+                      {f.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="text-xs text-cs-text-muted">
+                Kata per layar
+                <select
+                  className="mt-1 w-full rounded-lg bg-cs-bg border border-cs-border px-2 py-1.5 text-sm text-cs-text"
+                  value={style.wordsPerChunk ?? 0}
+                  onChange={(e) =>
+                    updateSubtitleStyle(effectiveId, {
+                      wordsPerChunk: Number(e.target.value),
+                    })
+                  }
+                >
+                  <option value={1}>1 kata</option>
+                  <option value={2}>2 kata</option>
+                  <option value={3}>3 kata</option>
+                  <option value={4}>4 kata</option>
+                  <option value={5}>5 kata</option>
+                  <option value={0}>Satu kalimat</option>
+                </select>
+              </label>
+              <label className="text-xs text-cs-text-muted flex items-end gap-2 pb-1.5">
+                <input
+                  type="checkbox"
+                  checked={!!style.uppercase}
+                  onChange={(e) =>
+                    updateSubtitleStyle(effectiveId, { uppercase: e.target.checked })
+                  }
+                  className="accent-cs-gold h-4 w-4"
+                />
+                HURUF BESAR
+              </label>
+              <label className="text-xs text-cs-text-muted">
+                Ukuran
+                <input
+                  type="range"
+                  min={16}
+                  max={56}
+                  value={style.fontSize}
+                  onChange={(e) =>
+                    updateSubtitleStyle(effectiveId, {
+                      fontSize: Number(e.target.value),
+                    })
+                  }
+                  className="w-full accent-cs-gold mt-1"
+                />
+              </label>
+              <label className="text-xs text-cs-text-muted">
+                Warna
+                <input
+                  type="color"
+                  value={style.color}
+                  onChange={(e) =>
+                    updateSubtitleStyle(effectiveId, { color: e.target.value })
+                  }
+                  className="mt-1 h-8 w-full rounded border border-cs-border bg-cs-bg"
+                />
+              </label>
+              <label className="text-xs text-cs-text-muted">
+                Highlight
+                <input
+                  type="color"
+                  value={style.highlightColor}
+                  onChange={(e) =>
+                    updateSubtitleStyle(effectiveId, {
+                      highlightColor: e.target.value,
+                    })
+                  }
+                  className="mt-1 h-8 w-full rounded border border-cs-border bg-cs-bg"
+                />
+              </label>
+              <label className="text-xs text-cs-text-muted">
+                Posisi
+                <select
+                  className="mt-1 w-full rounded-lg bg-cs-bg border border-cs-border px-2 py-1.5 text-sm text-cs-text"
+                  value={style.position}
+                  onChange={(e) =>
+                    updateSubtitleStyle(effectiveId, {
+                      position: e.target.value as SubtitleStyle['position'],
+                    })
+                  }
+                >
+                  <option value="bottom">Bawah</option>
+                  <option value="center">Tengah</option>
+                  <option value="top">Atas</option>
+                </select>
+              </label>
+            </div>
           </div>
         )}
       </Card>
 
       {/* Overlay quick add */}
       <Card padding="md" className="space-y-2">
-        <h3 className="text-sm font-semibold text-cs-text">Overlay</h3>
+        <h3 className="text-sm font-semibold text-cs-text">Hook &amp; Overlay</h3>
         <div className="flex flex-wrap gap-1">
           {(['title', 'hook', 'watermark', 'sticker'] as const).map((kind) => (
             <Button
@@ -636,16 +792,20 @@ export function EditorPage() {
               size="sm"
               onClick={() => {
                 if (!effectiveId) return
-                const item = createOverlay(
-                  kind,
-                  kind === 'watermark'
-                    ? 'CLIPPER STUDIO'
-                    : kind === 'sticker'
-                      ? '🔥'
-                      : kind === 'hook'
-                        ? 'Hook pembuka'
-                        : project?.title.slice(0, 40) || 'Judul',
-                )
+                const item =
+                  kind === 'hook'
+                    ? createHook(
+                        suggestHooks(track?.cues ?? [], project?.title ?? '')[0],
+                        clipStart(),
+                      )
+                    : createOverlay(
+                        kind,
+                        kind === 'watermark'
+                          ? 'Watermark'
+                          : kind === 'sticker'
+                            ? '🔥'
+                            : project?.title.slice(0, 40) || 'Judul',
+                      )
                 addOverlay(effectiveId, item)
                 setSelectedOverlay(item.id)
               }}
@@ -675,28 +835,177 @@ export function EditorPage() {
             </Button>
           </div>
         ))}
-        {selectedOverlay &&
-          overlays.find((o) => o.id === selectedOverlay) && (
-            <div className="grid grid-cols-2 gap-2 pt-2 border-t border-cs-border">
-              {(['x', 'y'] as const).map((axis) => (
-                <label key={axis} className="text-xs text-cs-text-muted">
-                  {axis.toUpperCase()} %
-                  <input
-                    type="range"
-                    min={0}
-                    max={100}
-                    value={overlays.find((o) => o.id === selectedOverlay)![axis]}
-                    onChange={(e) =>
-                      updateOverlay(effectiveId, selectedOverlay, {
-                        [axis]: Number(e.target.value),
-                      })
-                    }
-                    className="w-full accent-cs-gold mt-1"
-                  />
-                </label>
-              ))}
-            </div>
-          )}
+        {(() => {
+          const sel = overlays.find((o) => o.id === selectedOverlay)
+          const hooks = suggestHooks(track?.cues ?? [], project?.title ?? '')
+          return (
+            <>
+              {/* Hook ideas */}
+              <div className="pt-2 border-t border-cs-border space-y-1.5">
+                <p className="text-xs text-cs-text-muted">Ide hook (ketuk untuk memakai)</p>
+                <div className="flex flex-wrap gap-1.5">
+                  {hooks.map((h) => (
+                    <button
+                      key={h}
+                      type="button"
+                      onClick={() => {
+                        if (!effectiveId) return
+                        if (sel) {
+                          updateOverlay(effectiveId, sel.id, { text: h })
+                        } else {
+                          const item = createHook(h, clipStart())
+                          addOverlay(effectiveId, item)
+                          setSelectedOverlay(item.id)
+                        }
+                      }}
+                      className="px-2.5 py-1 rounded-lg text-xs border border-cs-border text-cs-text-muted hover:text-cs-text hover:border-cs-gold/40 text-left"
+                    >
+                      {h}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {sel && (
+                <div className="space-y-2 pt-2 border-t border-cs-border">
+                  <label className="text-xs text-cs-text-muted block">
+                    Teks
+                    <input
+                      type="text"
+                      value={sel.text}
+                      onChange={(e) =>
+                        updateOverlay(effectiveId, sel.id, { text: e.target.value })
+                      }
+                      className="mt-1 w-full rounded-lg bg-cs-bg border border-cs-border px-2 py-1.5 text-sm text-cs-text"
+                    />
+                  </label>
+                  {sel.kind === 'hook' && (
+                    <div className="flex flex-wrap gap-1.5">
+                      {HOOK_PRESETS.map((pr) => (
+                        <button
+                          key={pr.id}
+                          type="button"
+                          onClick={() => updateOverlay(effectiveId, sel.id, pr.style)}
+                          className="px-2.5 py-1 rounded-lg text-xs border border-cs-border text-cs-text-muted hover:text-cs-text hover:border-cs-gold/40"
+                        >
+                          {pr.label}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                  <div className="grid grid-cols-2 gap-2">
+                    <label className="text-xs text-cs-text-muted">
+                      Font
+                      <select
+                        className="mt-1 w-full rounded-lg bg-cs-bg border border-cs-border px-2 py-1.5 text-sm text-cs-text"
+                        value={sel.fontFamily ?? 'Inter, system-ui, sans-serif'}
+                        onChange={(e) =>
+                          updateOverlay(effectiveId, sel.id, {
+                            fontFamily: e.target.value,
+                          })
+                        }
+                      >
+                        {FONT_OPTIONS.map((f) => (
+                          <option key={f.label} value={f.value}>
+                            {f.label}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <label className="text-xs text-cs-text-muted">
+                      Ukuran
+                      <input
+                        type="range"
+                        min={14}
+                        max={64}
+                        value={sel.fontSize}
+                        onChange={(e) =>
+                          updateOverlay(effectiveId, sel.id, {
+                            fontSize: Number(e.target.value),
+                          })
+                        }
+                        className="w-full accent-cs-gold mt-1"
+                      />
+                    </label>
+                    <label className="text-xs text-cs-text-muted">
+                      Warna teks
+                      <input
+                        type="color"
+                        value={sel.color}
+                        onChange={(e) =>
+                          updateOverlay(effectiveId, sel.id, { color: e.target.value })
+                        }
+                        className="mt-1 h-8 w-full rounded border border-cs-border bg-cs-bg"
+                      />
+                    </label>
+                    <label className="text-xs text-cs-text-muted flex items-end gap-2 pb-1.5">
+                      <input
+                        type="checkbox"
+                        checked={!!sel.uppercase}
+                        onChange={(e) =>
+                          updateOverlay(effectiveId, sel.id, {
+                            uppercase: e.target.checked,
+                          })
+                        }
+                        className="accent-cs-gold h-4 w-4"
+                      />
+                      HURUF BESAR
+                    </label>
+                    {(['x', 'y'] as const).map((axis) => (
+                      <label key={axis} className="text-xs text-cs-text-muted">
+                        Posisi {axis.toUpperCase()} %
+                        <input
+                          type="range"
+                          min={0}
+                          max={100}
+                          value={sel[axis]}
+                          onChange={(e) =>
+                            updateOverlay(effectiveId, sel.id, {
+                              [axis]: Number(e.target.value),
+                            })
+                          }
+                          className="w-full accent-cs-gold mt-1"
+                        />
+                      </label>
+                    ))}
+                    <label className="text-xs text-cs-text-muted">
+                      Mulai (detik)
+                      <input
+                        type="number"
+                        min={0}
+                        step={0.5}
+                        value={sel.startSec}
+                        onChange={(e) =>
+                          updateOverlay(effectiveId, sel.id, {
+                            startSec: Number(e.target.value) || 0,
+                          })
+                        }
+                        className="mt-1 w-full rounded-lg bg-cs-bg border border-cs-border px-2 py-1.5 text-sm text-cs-text"
+                      />
+                    </label>
+                    <label className="text-xs text-cs-text-muted">
+                      Selesai (detik)
+                      <input
+                        type="number"
+                        min={0}
+                        step={0.5}
+                        value={sel.endSec ?? ''}
+                        placeholder="sampai akhir"
+                        onChange={(e) =>
+                          updateOverlay(effectiveId, sel.id, {
+                            endSec:
+                              e.target.value === '' ? null : Number(e.target.value),
+                          })
+                        }
+                        className="mt-1 w-full rounded-lg bg-cs-bg border border-cs-border px-2 py-1.5 text-sm text-cs-text"
+                      />
+                    </label>
+                  </div>
+                </div>
+              )}
+            </>
+          )
+        })()}
       </Card>
     </div>
   )

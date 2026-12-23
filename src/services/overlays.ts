@@ -1,4 +1,5 @@
-import type { OverlayItem, OverlayKind } from '@/types'
+import { HOOK_PRESETS } from '@/lib/styles'
+import type { OverlayItem, OverlayKind, SubtitleCue } from '@/types'
 
 function id(): string {
   return `ov_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`
@@ -34,27 +35,46 @@ export function createOverlay(
   }
 }
 
-/** Heuristic auto overlays from project title / type */
-export function suggestOverlays(title: string, sourceType: string): OverlayItem[] {
-  const short =
-    title.length > 42 ? title.slice(0, 40).trim() + '…' : title
-  const items: OverlayItem[] = [
-    createOverlay('title', short, { y: 10 }),
-    createOverlay('hook', 'Tonton sampai akhir 👇', {
-      y: 20,
-      startSec: 0,
-      endSec: 3,
-    }),
-    createOverlay('watermark', 'CLIPPER STUDIO', {
-      x: 86,
-      y: 94,
-      opacity: 0.5,
-    }),
-  ]
-  if (sourceType === 'youtube') {
-    items.push(
-      createOverlay('sticker', '▶', { x: 12, y: 12, fontSize: 28 }),
-    )
-  }
-  return items
+/** Short hook ideas: first spoken sentence + generic openers. */
+export function suggestHooks(cues: SubtitleCue[], title: string): string[] {
+  const spoken = cues
+    .slice(0, 3)
+    .map((c) => c.text)
+    .join(' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+  const first = (spoken.split(/(?<=[.!?])\s+/)[0] || spoken)
+    .split(' ')
+    .slice(0, 8)
+    .join(' ')
+    .replace(/[.,;:!?]+$/, '')
+  const out: string[] = []
+  if (first) out.push(`${first}...`)
+  else if (title) out.push(title.length > 40 ? `${title.slice(0, 38).trim()}…` : title)
+  out.push(
+    'Tonton sampai habis! 👇',
+    'Fakta ini jarang diketahui 👀',
+    'Jangan di-skip, ini penting!',
+  )
+  return out
+}
+
+/** Hook shown for the first 3.5 s starting at `startSec` (clip start). */
+export function createHook(text: string, startSec = 0): OverlayItem {
+  return createOverlay('hook', text, {
+    ...HOOK_PRESETS[0].style,
+    x: 50,
+    y: 20,
+    startSec,
+    endSec: startSec + 3.5,
+  })
+}
+
+/** Auto overlays: a hook from the first spoken line (if subtitles exist). */
+export function suggestOverlays(
+  title: string,
+  cues: SubtitleCue[],
+  startSec = 0,
+): OverlayItem[] {
+  return [createHook(suggestHooks(cues, title)[0], startSec)]
 }

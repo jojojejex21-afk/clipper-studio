@@ -421,18 +421,19 @@ export async function analyzeMoments(
   const energySeries = computeEnergySeries(samples, sampleRate, hopSec)
 
   let sceneSeries: number[] = []
-  if (enableScene && durationSec > 0 && durationSec <= 600) {
-    // Cap visual analysis at 10 min for performance
+  if (enableScene && durationSec > 0 && durationSec <= 1800) {
+    // Cap visual analysis at 30 min; sampling is bounded to ~240 frames
     onProgress?.({
       phase: 'video',
       ratio: 0.4,
       message: 'Memindai perubahan adegan…',
     })
     try {
-      sceneSeries = await computeSceneSeries(
+      const sceneStep = Math.max(hopSec, durationSec / 240)
+      const coarse = await computeSceneSeries(
         file,
         durationSec,
-        hopSec,
+        sceneStep,
         (r) =>
           onProgress?.({
             phase: 'video',
@@ -441,14 +442,20 @@ export async function analyzeMoments(
           }),
         signal,
       )
+      // Stretch the sparse samples back onto the energy time grid
+      sceneSeries = Array.from({ length: energySeries.length }, (_, i) =>
+        coarse.length
+          ? coarse[Math.min(coarse.length - 1, Math.floor((i * hopSec) / sceneStep))]
+          : 0,
+      )
     } catch {
       sceneSeries = []
     }
-  } else if (enableScene && durationSec > 600) {
+  } else if (enableScene && durationSec > 1800) {
     onProgress?.({
       phase: 'video',
       ratio: 0.5,
-      message: 'Analisis visual dilewati (video > 10 menit)…',
+      message: 'Analisis visual dilewati (video > 30 menit)…',
     })
   }
 

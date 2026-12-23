@@ -4,14 +4,16 @@ import {
   Upload,
   Scissors,
   Clapperboard,
+  ClipboardList,
   Settings,
 } from 'lucide-react'
 import { NAV_ITEMS } from '@/lib/constants'
 
-const mobileNavIds = ['dashboard', 'import', 'auto-clip', 'editor', 'settings']
+const mobileNavIds = ['dashboard', 'import', 'brief', 'auto-clip', 'editor']
 
 const iconMap: Record<string, React.ComponentType<{ className?: string }>> = {
   LayoutDashboard,
+  ClipboardList,
   Upload,
   Scissors,
   Clapperboard,
@@ -34,16 +36,11 @@ export function BottomNav() {
               className={({ isActive }) =>
                 [
                   'flex flex-1 flex-col items-center justify-center gap-0.5 text-[10px] font-medium transition-colors',
-                  item.available
-                    ? isActive
-                      ? 'text-cs-gold'
-                      : 'text-cs-text-dim hover:text-cs-text-muted'
-                    : 'text-cs-text-dim/50 pointer-events-none',
+                  isActive
+                    ? 'text-cs-gold'
+                    : 'text-cs-text-dim hover:text-cs-text-muted',
                 ].join(' ')
               }
-              onClickCapture={(e) => {
-                if (!item.available) e.preventDefault()
-              }}
             >
               <Icon className="h-5 w-5" />
               <span>{item.label}</span>

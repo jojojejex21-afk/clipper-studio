@@ -126,6 +126,12 @@ export type SubtitleStyle = {
   position: 'bottom' | 'center' | 'top'
   highlightColor: string
   animation: 'none' | 'fade' | 'pop'
+  /** 100–900, default 700 */
+  fontWeight?: number
+  /** Render text in UPPERCASE */
+  uppercase?: boolean
+  /** Show only N words at a time (TikTok style). 0/undefined = whole cue */
+  wordsPerChunk?: number
 }
 
 export type OverlayKind =
@@ -148,6 +154,13 @@ export type OverlayItem = {
   startSec: number
   endSec: number | null // null = full duration
   visible: boolean
+  fontFamily?: string
+  fontWeight?: number
+  uppercase?: boolean
+  /** Box color behind the text; undefined = none */
+  background?: string
+  outlineColor?: string
+  outlineWidth?: number
 }
 
 export type SubtitleTrack = {
@@ -159,16 +172,19 @@ export type SubtitleTrack = {
 }
 
 export const DEFAULT_SUBTITLE_STYLE: SubtitleStyle = {
-  fontFamily: 'Inter, system-ui, sans-serif',
-  fontSize: 22,
+  fontFamily: "'Montserrat', Inter, sans-serif",
+  fontSize: 28,
+  fontWeight: 800,
+  uppercase: true,
   color: '#FFFFFF',
-  backgroundColor: 'rgba(0,0,0,0.55)',
+  backgroundColor: 'transparent',
   outlineColor: '#000000',
-  outlineWidth: 2,
-  shadow: true,
+  outlineWidth: 3,
+  shadow: false,
   position: 'bottom',
-  highlightColor: '#D4AF37',
+  highlightColor: '#FFE600',
   animation: 'pop',
+  wordsPerChunk: 3,
 }
 
 /** Timeline editor (Phase 6) */

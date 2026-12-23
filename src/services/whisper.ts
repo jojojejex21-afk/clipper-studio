@@ -94,10 +94,20 @@ export async function loadWhisper(
   return pipelinePromise
 }
 
+/** Part of the source to transcribe (source-time seconds). */
+export type AudioRange = { startSec: number; maxSec: number }
+
+function sliceAudio(audio: Float32Array, range?: AudioRange): Float32Array {
+  if (!range) return audio
+  const from = Math.max(0, Math.floor(range.startSec * 16000))
+  return audio.subarray(from, from + Math.floor(range.maxSec * 16000))
+}
+
 /** Decode file to mono 16 kHz Float32 for Whisper */
 export async function extractAudioFloat32(
   file: File,
   onProgress?: (ratio: number) => void,
+  range?: AudioRange,
 ): Promise<Float32Array> {
   onProgress?.(0.1)
 
@@ -105,7 +115,8 @@ export async function extractAudioFloat32(
   try {
     const pcm = await extractMonoPcm(file, {
       sampleRate: 16000,
-      maxSeconds: MAX_TRANSCRIBE_SEC,
+      startSec: range?.startSec ?? 0,
+      maxSeconds: range?.maxSec ?? MAX_TRANSCRIBE_SEC,
     })
     if (pcm.length > 0) {
       onProgress?.(1)
@@ -142,7 +153,7 @@ export async function extractAudioFloat32(
     const targetRate = 16000
     if (audio.sampleRate === targetRate) {
       onProgress?.(1)
-      return mono
+      return sliceAudio(mono, range)
     }
     const ratio = audio.sampleRate / targetRate
     const newLen = Math.floor(mono.length / ratio)
@@ -155,7 +166,7 @@ export async function extractAudioFloat32(
       out[i] = mono[i0] * (1 - t) + mono[i1] * t
     }
     onProgress?.(1)
-    return out
+    return sliceAudio(out, range)
   } finally {
     await ctx.close().catch(() => undefined)
   }
@@ -192,9 +203,14 @@ function approximateWords(cues: SubtitleCue[]): SubtitleCue[] {
       }
     }
     const dur = cue.endSec - cue.startSec
+    // Longer words take longer to say: weight by letters (+1 for the pause)
+    const weights = parts.map((w) => w.length + 1)
+    const total = weights.reduce((a, b) => a + b, 0)
+    let acc = 0
     const words = parts.map((word, i) => {
-      const s = cue.startSec + (dur * i) / parts.length
-      const e = cue.startSec + (dur * (i + 1)) / parts.length
+      const s = cue.startSec + (dur * acc) / total
+      acc += weights[i]
+      const e = cue.startSec + (dur * acc) / total
       return { word, startSec: s, endSec: e }
     })
     return { ...cue, words }
@@ -205,6 +221,7 @@ export async function transcribeFile(
   file: File,
   language: string | null,
   onProgress?: (p: TranscribeProgress) => void,
+  range?: AudioRange,
 ): Promise<SubtitleCue[]> {
   onProgress?.({
     status: 'loading_model',
@@ -229,13 +246,17 @@ export async function transcribeFile(
     ratio: 0.45,
     message: 'Mengekstrak audio…',
   })
-  const audio = await extractAudioFloat32(file, (r) => {
-    onProgress?.({
-      status: 'extracting_audio',
-      ratio: 0.45 + r * 0.15,
-      message: 'Mengekstrak audio…',
-    })
-  })
+  const audio = await extractAudioFloat32(
+    file,
+    (r) => {
+      onProgress?.({
+        status: 'extracting_audio',
+        ratio: 0.45 + r * 0.15,
+        message: 'Mengekstrak audio…',
+      })
+    },
+    range,
+  )
 
   // Limit very long audio for browser stability (~3 min @ 16k)
   const maxSamples = 16000 * MAX_TRANSCRIBE_SEC
@@ -245,7 +266,7 @@ export async function transcribeFile(
     onProgress?.({
       status: 'transcribing',
       ratio: 0.62,
-      message: 'Audio dipotong ke 3 menit pertama (batas browser)…',
+      message: 'Bagian yang diproses dibatasi maksimal 3 menit…',
     })
   }
 
@@ -282,6 +303,22 @@ export async function transcribeFile(
   }
 
   cues = approximateWords(cues)
+
+  // Whisper times are relative to the extracted part: shift to source time
+  const offset = range?.startSec ?? 0
+  if (offset > 0) {
+    cues = cues.map((c) => ({
+      ...c,
+      id: `${c.id}_${Math.round(offset)}`,
+      startSec: c.startSec + offset,
+      endSec: c.endSec + offset,
+      words: c.words?.map((w) => ({
+        ...w,
+        startSec: w.startSec + offset,
+        endSec: w.endSec + offset,
+      })),
+    }))
+  }
 
   onProgress?.({
     status: 'done',

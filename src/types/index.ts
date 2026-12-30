@@ -161,6 +161,9 @@ export type OverlayItem = {
   background?: string
   outlineColor?: string
   outlineWidth?: number
+  /** Optional logo / watermark image (object URL) */
+  imageUrl?: string
+  imageSize?: number
 }
 
 export type SubtitleTrack = {
@@ -242,4 +245,38 @@ export const DEFAULT_VIDEO_FX: VideoFx = {
   speed: 1,
   rotation: 0,
   scale: 1,
+}
+
+/** Manual enhance: music + media overlay on a time range */
+export type MusicLayer = {
+  id: string
+  fileName: string
+  /** When music starts on the main timeline (sec) */
+  startSec: number
+  /** Optional end; null = play until clip end or music ends */
+  endSec: number | null
+  volume: number
+  fadeInSec: number
+  fadeOutSec: number
+}
+
+export type MediaOverlayLayer = {
+  id: string
+  fileName: string
+  kind: 'image' | 'video'
+  startSec: number
+  endSec: number
+  /** Position preset */
+  position: 'pip-tr' | 'pip-tl' | 'pip-br' | 'pip-bl' | 'full' | 'center'
+  opacity: number
+  scale: number
+}
+
+export type ProPolishOptions = {
+  /** Auto fade music in/out */
+  autoMusicFade: boolean
+  /** Duck music slightly (fixed gain) under assumed speech */
+  duckMusic: boolean
+  /** Soft fade video in/out at clip edges */
+  videoEdgeFade: boolean
 }

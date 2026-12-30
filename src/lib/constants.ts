@@ -1,7 +1,7 @@
 import type { FeatureCard, NavItem } from '@/types'
 
 export const APP_NAME = 'CLIPPER STUDIO'
-export const APP_VERSION = '0.9.0'
+export const APP_VERSION = '0.10.0-full-pack'
 export const APP_TAGLINE = 'AI Auto Clipper & Professional Video Editor'
 
 export const MAX_UPLOAD_BYTES = 200 * 1024 * 1024
@@ -118,7 +118,7 @@ export const FEATURE_CARDS: FeatureCard[] = [
   {
     id: 'brief',
     title: 'Brief Kampanye',
-    description: 'Tempel brief Clippo: aturan, checklist, teks komentar, dan cek klip.',
+    description: 'Tempel brief kampanye: aturan, checklist, teks komentar, dan cek klip.',
     icon: 'ClipboardList',
     phase: 9,
     available: true,

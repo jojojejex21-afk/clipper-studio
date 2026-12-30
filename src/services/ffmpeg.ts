@@ -6,7 +6,7 @@
  * Multi-thread can be added later when cross-origin isolation is configured.
  */
 
-import { FFmpeg } from '@ffmpeg/ffmpeg'
+import { FFmpeg, FFFSType } from '@ffmpeg/ffmpeg'
 import { fetchFile, toBlobURL } from '@ffmpeg/util'
 import type { ProcessProgress, VideoMetadata } from '@/types'
 
@@ -177,6 +177,122 @@ export async function probeWithFFmpeg(
  * Fast trim using stream copy (no re-encode) when possible.
  * startSec / durationSec in seconds.
  */
+/**
+ * Mount the source file read-only inside FFmpeg (WORKERFS): nothing is copied
+ * into memory, so cutting a 1-minute clip out of a 300 MB video no longer has
+ * to load the whole file first.
+ */
+async function withMountedFile<T>(
+  file: File,
+  fn: (ffmpeg: FFmpeg, path: string) => Promise<T>,
+  onLog?: (msg: string) => void,
+  onProgress?: (p: ProcessProgress) => void,
+): Promise<T> {
+  const ffmpeg = await getFFmpeg(onLog, onProgress)
+  const ext = extensionOf(file.name) || '.mp4'
+  // A File with a plain name: avoids odd characters in the virtual path
+  const named = new File([file], `source${ext}`, { type: file.type })
+  const dir = `/src_${Date.now().toString(36)}`
+  let mounted = false
+  try {
+    await ffmpeg.createDir(dir)
+    await ffmpeg.mount(FFFSType.WORKERFS, { files: [named] }, dir)
+    mounted = true
+    return await fn(ffmpeg, `${dir}/${named.name}`)
+  } finally {
+    if (mounted) await ffmpeg.unmount(dir).catch(() => undefined)
+    await ffmpeg.deleteDir(dir).catch(() => undefined)
+  }
+}
+
+export type TrimSegment = { startSec: number; durationSec: number }
+
+/**
+ * Fast cut (stream copy, no re-encode). Several segments are cut in one
+ * mount and joined without re-encoding. Cuts land on the nearest keyframe,
+ * so a clip may begin a little earlier than requested.
+ */
+export async function trimSegments(
+  file: File,
+  segments: TrimSegment[],
+  onProgress?: (p: ProcessProgress) => void,
+  onLog?: (msg: string) => void,
+): Promise<Blob> {
+  if (!segments.length) throw new Error('Tidak ada bagian video untuk dipotong')
+  const ext = extensionOf(file.name) || '.mp4'
+
+  return withMountedFile(
+    file,
+    async (ffmpeg, path) => {
+      const temp: string[] = []
+      try {
+        const parts: string[] = []
+        for (let i = 0; i < segments.length; i++) {
+          const seg = segments[i]
+          const out = `part_${i}${ext}`
+          temp.push(out)
+          onProgress?.({
+            ratio: i / segments.length,
+            message: `Memotong bagian ${i + 1}/${segments.length}…`,
+          })
+          const code = await ffmpeg.exec([
+            '-ss',
+            String(Math.max(0, seg.startSec)),
+            '-i',
+            path,
+            '-t',
+            String(Math.max(0.1, seg.durationSec)),
+            '-c',
+            'copy',
+            '-avoid_negative_ts',
+            'make_zero',
+            '-y',
+            out,
+          ])
+          if (code !== 0) throw new Error('FFmpeg gagal memotong video')
+          parts.push(out)
+        }
+
+        let finalName = parts[0]
+        if (parts.length > 1) {
+          onProgress?.({ ratio: 0.9, message: 'Menyambung bagian…' })
+          const list = parts.map((n) => `file '${n}'`).join('\n')
+          await ffmpeg.writeFile('list.txt', new TextEncoder().encode(list))
+          finalName = `joined${ext}`
+          temp.push('list.txt', finalName)
+          const code = await ffmpeg.exec([
+            '-f',
+            'concat',
+            '-safe',
+            '0',
+            '-i',
+            'list.txt',
+            '-c',
+            'copy',
+            '-y',
+            finalName,
+          ])
+          if (code !== 0) throw new Error('FFmpeg gagal menyambung bagian video')
+        }
+
+        const data = await ffmpeg.readFile(finalName)
+        const bytes =
+          data instanceof Uint8Array ? data : new TextEncoder().encode(String(data))
+        const ab = bytes.buffer.slice(
+          bytes.byteOffset,
+          bytes.byteOffset + bytes.byteLength,
+        ) as ArrayBuffer
+        onProgress?.({ ratio: 1, message: 'Selesai' })
+        return new Blob([ab], { type: file.type || 'video/mp4' })
+      } finally {
+        for (const n of temp) await ffmpeg.deleteFile(n).catch(() => undefined)
+      }
+    },
+    onLog,
+    onProgress,
+  )
+}
+
 export async function trimVideo(
   file: File,
   startSec: number,
@@ -184,42 +300,7 @@ export async function trimVideo(
   onProgress?: (p: ProcessProgress) => void,
   onLog?: (msg: string) => void,
 ): Promise<Blob> {
-  const ffmpeg = await getFFmpeg(onLog, onProgress)
-  const ext = extensionOf(file.name) || '.mp4'
-  const inputName = 'input' + ext
-  const outputName = 'output' + ext
-
-  await ffmpeg.writeFile(inputName, await fetchFile(file))
-
-  // -ss before -i for fast seek; -c copy avoids re-encode (fast, low memory)
-  await ffmpeg.exec([
-    '-ss',
-    String(Math.max(0, startSec)),
-    '-i',
-    inputName,
-    '-t',
-    String(Math.max(0.1, durationSec)),
-    '-c',
-    'copy',
-    '-avoid_negative_ts',
-    'make_zero',
-    outputName,
-  ])
-
-  const data = await ffmpeg.readFile(outputName)
-  const bytes = data instanceof Uint8Array ? data : new TextEncoder().encode(String(data))
-  // Ensure we pass a real ArrayBuffer-backed Uint8Array for BlobPart
-  const ab = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer
-  const blob = new Blob([ab], { type: file.type || 'video/mp4' })
-
-  try {
-    await ffmpeg.deleteFile(inputName)
-    await ffmpeg.deleteFile(outputName)
-  } catch {
-    /* ignore */
-  }
-
-  return blob
+  return trimSegments(file, [{ startSec, durationSec }], onProgress, onLog)
 }
 
 function extensionOf(name: string): string {

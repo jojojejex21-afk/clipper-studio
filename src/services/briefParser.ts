@@ -1,5 +1,5 @@
 /**
- * Brief kampanye (mis. dari Clippo) → aturan terstruktur.
+ * Brief kampanye → aturan terstruktur.
  * Berbasis pola teks (tanpa AI cloud): hasilnya perlu dicek manusia,
  * terutama untuk brief yang formatnya tidak biasa.
  */

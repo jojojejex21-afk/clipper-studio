@@ -20,6 +20,7 @@ import { Button } from '@/components/ui/Button'
 import { Badge } from '@/components/ui/Badge'
 import { SubtitleOverlay } from '@/components/studio/SubtitleOverlay'
 import { OverlayLayer } from '@/components/studio/OverlayLayer'
+import { SafeZoneOverlay } from '@/components/studio/SafeZoneOverlay'
 import { TimelinePanel } from '@/components/timeline/TimelinePanel'
 import { useProjects } from '@/hooks/useProjects'
 import { useHistory } from '@/hooks/useHistory'
@@ -30,7 +31,10 @@ import {
   suggestHooks,
   suggestOverlays,
 } from '@/services/overlays'
-import { FONT_OPTIONS, SUBTITLE_PRESETS, HOOK_PRESETS } from '@/lib/styles'
+import { FONT_OPTIONS, HOOK_PRESETS, SUBTITLE_PRESETS, WATERMARK_PRESETS } from '@/lib/styles'
+import { saveBrand } from '@/services/brandStore'
+import { loadHooks } from '@/services/hookLibrary'
+import { captureThumbnail } from '@/services/thumbnail'
 import {
   initTimelineFromProject,
   splitClip,
@@ -97,6 +101,8 @@ export function EditorPage() {
     navState.language ?? 'id',
   )
   const [selectedOverlay, setSelectedOverlay] = useState<string | null>(null)
+  const [showSafeZone, setShowSafeZone] = useState(true)
+  const [hookLib] = useState(() => loadHooks())
   const videoRef = useRef<HTMLVideoElement>(null)
   const rafRef = useRef<number>(0)
   // Playable range (first→last video clip) and one-shot auto subtitle flag
@@ -362,7 +368,7 @@ export function EditorPage() {
             Editor Multi-track
           </h2>
           <p className="text-xs text-cs-text-muted mt-0.5">
-            Timeline · split/trim · undo · FX preview · subtitle & overlay
+            Geser hook/watermark di preview · font & preset gaya · subtitle bervariasi
           </p>
         </div>
         <div className="flex flex-wrap gap-1.5">
@@ -429,11 +435,20 @@ export function EditorPage() {
             />
             <div className="absolute inset-0 pointer-events-none">
               <div className="pointer-events-auto absolute inset-0">
+                <SafeZoneOverlay visible={showSafeZone} />
                 <OverlayLayer
                   items={overlays}
                   currentTime={currentTime}
                   selectedId={selectedOverlay}
                   onSelect={setSelectedOverlay}
+                  onMove={(id, x, y) => {
+                    if (!effectiveId) return
+                    updateOverlay(effectiveId, id, { x, y })
+                    const ov = getOverlays(effectiveId).find((o) => o.id === id)
+                    if (ov?.kind === 'hook') {
+                      saveBrand({ hookX: x, hookY: y })
+                    }
+                  }}
                 />
               </div>
               {track?.cues && (
@@ -452,6 +467,14 @@ export function EditorPage() {
               ) : (
                 <Play className="h-4 w-4" />
               )}
+            </Button>
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={() => setShowSafeZone((v) => !v)}
+              title="Safe zone TikTok/Reels"
+            >
+              {showSafeZone ? 'Safe zone ON' : 'Safe zone OFF'}
             </Button>
             <span className="text-xs font-mono text-cs-text-muted">
               {formatDuration(currentTime)}
@@ -781,6 +804,140 @@ export function EditorPage() {
         )}
       </Card>
 
+      
+      {/* Watermark brand */}
+      <Card padding="md" className="space-y-3">
+        <h3 className="text-sm font-semibold text-cs-text">Watermark channel</h3>
+        <p className="text-[11px] text-cs-text-muted">
+          Nama channel atau logo. Pilih tampil di awal, akhir, atau sepanjang video.
+          Geser di preview untuk posisi.
+        </p>
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+          <label className="text-xs text-cs-text-muted">
+            Nama channel
+            <input
+              id="wm-channel-name"
+              defaultValue=""
+              placeholder="Nama Channel Anda"
+              className="mt-1 w-full rounded-lg bg-cs-bg border border-cs-border px-2 py-1.5 text-sm text-cs-text"
+            />
+          </label>
+          <label className="text-xs text-cs-text-muted">
+            Timing
+            <select
+              id="wm-timing"
+              className="mt-1 w-full rounded-lg bg-cs-bg border border-cs-border px-2 py-1.5 text-sm text-cs-text"
+              defaultValue="always"
+            >
+              <option value="always">Sepanjang video</option>
+              <option value="start">Awal saja (~3 dtk pertama)</option>
+              <option value="end">Akhir saja (~3 dtk terakhir)</option>
+            </select>
+          </label>
+        </div>
+        <div className="flex flex-wrap gap-1">
+          {WATERMARK_PRESETS.map((w) => (
+            <button
+              key={w.id}
+              type="button"
+              className="px-2 py-0.5 rounded-md text-[10px] border border-cs-border text-cs-text-muted hover:text-cs-text"
+              onClick={() => {
+                const el = document.getElementById('wm-channel-name') as HTMLInputElement | null
+                const timingEl = document.getElementById('wm-timing') as HTMLSelectElement | null
+                const name = el?.value?.trim() || 'Channel'
+                const timing = timingEl?.value || 'always'
+                if (!effectiveId || !project?.metadata) return
+                const dur = project.metadata.durationSec
+                let startSec = 0
+                let endSec: number | null = null
+                if (timing === 'start') {
+                  startSec = 0
+                  endSec = Math.min(3, dur)
+                } else if (timing === 'end') {
+                  startSec = Math.max(0, dur - 3)
+                  endSec = dur
+                }
+                const item = createOverlay('watermark', name, {
+                  x: w.x,
+                  y: w.y,
+                  opacity: 0.7,
+                  fontSize: 14,
+                  startSec,
+                  endSec,
+                  fontFamily: "'Montserrat', Inter, sans-serif",
+                })
+                addOverlay(effectiveId, item)
+                setSelectedOverlay(item.id)
+              }}
+            >
+              {w.label}
+            </button>
+          ))}
+        </div>
+        <div className="flex flex-wrap gap-2 items-center">
+          <label className="text-xs text-cs-text-muted">
+            Logo (opsional)
+            <input
+              type="file"
+              accept="image/png,image/jpeg,image/webp,image/svg+xml"
+              className="mt-1 block text-xs text-cs-text-muted"
+              onChange={(e) => {
+                const file = e.target.files?.[0]
+                if (!file || !effectiveId || !project?.metadata) return
+                const url = URL.createObjectURL(file)
+                const el = document.getElementById('wm-channel-name') as HTMLInputElement | null
+                const timingEl = document.getElementById('wm-timing') as HTMLSelectElement | null
+                const name = el?.value?.trim() || ''
+                const timing = timingEl?.value || 'always'
+                const dur = project.metadata.durationSec
+                let startSec = 0
+                let endSec: number | null = null
+                if (timing === 'start') {
+                  endSec = Math.min(3, dur)
+                } else if (timing === 'end') {
+                  startSec = Math.max(0, dur - 3)
+                  endSec = dur
+                }
+                const item = createOverlay('watermark', name, {
+                  x: 88,
+                  y: 92,
+                  opacity: 0.85,
+                  fontSize: 12,
+                  startSec,
+                  endSec,
+                  imageUrl: url,
+                  imageSize: 56,
+                })
+                addOverlay(effectiveId, item)
+                setSelectedOverlay(item.id)
+              }}
+            />
+          </label>
+        </div>
+      </Card>
+
+      
+      <Card padding="md" className="space-y-2">
+        <h3 className="text-sm font-semibold text-cs-text">Thumbnail 1-klik</h3>
+        <Button
+          variant="outline"
+          size="sm"
+          onClick={async () => {
+            if (!project) return
+            const file = getFile(project.id)
+            if (!file) return
+            const blob = await captureThumbnail(file, currentTime)
+            const a = document.createElement('a')
+            a.href = URL.createObjectURL(blob)
+            a.download = `${project.title}-thumb.jpg`
+            a.click()
+            URL.revokeObjectURL(a.href)
+          }}
+        >
+          Ambil frame sekarang (JPEG 9:16)
+        </Button>
+      </Card>
+
       {/* Overlay quick add */}
       <Card padding="md" className="space-y-2">
         <h3 className="text-sm font-semibold text-cs-text">Hook &amp; Overlay</h3>
@@ -844,7 +1001,7 @@ export function EditorPage() {
               <div className="pt-2 border-t border-cs-border space-y-1.5">
                 <p className="text-xs text-cs-text-muted">Ide hook (ketuk untuk memakai)</p>
                 <div className="flex flex-wrap gap-1.5">
-                  {hooks.map((h) => (
+                  {(hookLib.length ? hookLib : hooks).map((h) => (
                     <button
                       key={h}
                       type="button"

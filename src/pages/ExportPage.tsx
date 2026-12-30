@@ -6,6 +6,7 @@ import {
   AlertTriangle,
   MonitorPlay,
   Info,
+  Zap,
 } from 'lucide-react'
 import { useNavigate } from 'react-router-dom'
 import { Card } from '@/components/ui/Card'
@@ -13,13 +14,14 @@ import { Button } from '@/components/ui/Button'
 import { Badge } from '@/components/ui/Badge'
 import { useProjects } from '@/hooks/useProjects'
 import {
+  buildExportPlan,
   exportComposition,
   PRESETS_9_16,
   type ResKey,
   type ExportProgress,
 } from '@/services/exportVideo'
 import { DEFAULT_SUBTITLE_STYLE } from '@/types'
-import { formatBytes, formatDuration } from '@/services/ffmpeg'
+import { formatBytes, formatDuration, trimSegments } from '@/services/ffmpeg'
 
 export function ExportPage() {
   const navigate = useNavigate()
@@ -36,6 +38,7 @@ export function ExportPage() {
   const [error, setError] = useState<string | null>(null)
   const [resultUrl, setResultUrl] = useState<string | null>(null)
   const [resultSize, setResultSize] = useState(0)
+  const [resultExt, setResultExt] = useState<'webm' | 'mp4'>('webm')
 
   const preset = PRESETS_9_16[res]
 
@@ -78,6 +81,7 @@ export function ExportPage() {
       const url = URL.createObjectURL(blob)
       setResultUrl(url)
       setResultSize(blob.size)
+      setResultExt('webm')
     } catch (e) {
       if (e instanceof DOMException && e.name === 'AbortError') {
         setError('Export dibatalkan.')
@@ -89,11 +93,55 @@ export function ExportPage() {
     }
   }
 
+  /** Instant cut: copies the video stream (no subtitles/overlays/FX). */
+  const runQuickCut = async () => {
+    if (!project) return
+    const file = getFile(project.id)
+    if (!file) {
+      setError('File sumber tidak ada di memori. Unggah ulang di Import.')
+      return
+    }
+    if (resultUrl) {
+      URL.revokeObjectURL(resultUrl)
+      setResultUrl(null)
+    }
+    setBusy(true)
+    setError(null)
+    setProgress({ phase: 'prepare', ratio: 0, message: 'Menyiapkan FFmpeg…' })
+    try {
+      const plan = buildExportPlan({
+        timeline: getTimelineState(project.id) ?? null,
+        cues: [],
+        overlays: [],
+        sourceDurationSec: project.metadata?.durationSec ?? 0,
+      })
+      const blob = await trimSegments(
+        file,
+        plan.segments.map((g) => ({ startSec: g.offsetSec, durationSec: g.durationSec })),
+        (p) =>
+          setProgress({
+            phase: 'render',
+            ratio: p.ratio,
+            message: p.message ?? 'Memotong…',
+          }),
+      )
+      setResultUrl(URL.createObjectURL(blob))
+      setResultSize(blob.size)
+      setResultExt('mp4')
+      setProgress({ phase: 'done', ratio: 1, message: 'Selesai' })
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Potong cepat gagal')
+    } finally {
+      setBusy(false)
+    }
+  }
+
   const download = () => {
     if (!resultUrl || !project) return
     const a = document.createElement('a')
     a.href = resultUrl
-    a.download = `${project.title}-9x16.webm`
+    a.download =
+      resultExt === 'mp4' ? `${project.title}-cepat.mp4` : `${project.title}-9x16.webm`
     a.click()
   }
 
@@ -231,8 +279,24 @@ export function ExportPage() {
           }
           onClick={runExport}
         >
-          {busy ? 'Mengexport…' : 'Export & Preview'}
+          {busy ? 'Memproses…' : 'Export dengan subtitle & overlay'}
         </Button>
+
+        <Button
+          variant="outline"
+          fullWidth
+          disabled={busy || !project}
+          leftIcon={<Zap className="h-4 w-4" />}
+          onClick={runQuickCut}
+        >
+          Potong cepat (instan, tanpa subtitle/overlay)
+        </Button>
+        <p className="text-[11px] text-cs-text-dim -mt-1">
+          Potong cepat hanya menyalin video sesuai potongan di timeline, jadi selesai
+          dalam hitungan detik. Hasilnya MP4 tanpa subtitle, hook, atau efek, dan
+          awal klip bisa mundur beberapa detik ke keyframe terdekat. Export dengan
+          subtitle berjalan sepanjang durasi klip.
+        </p>
 
         {progress && (
           <div>
@@ -275,7 +339,7 @@ export function ExportPage() {
             leftIcon={<Download className="h-4 w-4" />}
             onClick={download}
           >
-            Unduh ke perangkat (.webm)
+            Unduh ke perangkat (.{resultExt})
           </Button>
         </Card>
       )}

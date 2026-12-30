@@ -13,6 +13,8 @@ export type WhisperLoadProgress = {
   status: string
   progress?: number
   file?: string
+  loaded?: number
+  total?: number
 }
 
 export type TranscribeProgress = {
@@ -57,15 +59,8 @@ export async function loadWhisper(
       progress_callback: (x: WhisperLoadProgress) => onProgress?.(x),
     }
 
-    // Prefer WebGPU when available
-    try {
-      if (typeof navigator !== 'undefined' && 'gpu' in navigator) {
-        opts.device = 'webgpu'
-      }
-    } catch {
-      /* wasm fallback */
-    }
-
+    // WASM is slower than WebGPU but far more reliable on phones
+    // (WebGPU init can hang or crash on many Android devices).
     try {
       const asr = (await pipeline(
         'automatic-speech-recognition',
@@ -75,17 +70,6 @@ export async function loadWhisper(
       pipelineInstance = asr
       return asr
     } catch (e) {
-      // Retry without webgpu
-      if (opts.device === 'webgpu') {
-        delete opts.device
-        const asr = (await pipeline(
-          'automatic-speech-recognition',
-          MODEL_ID,
-          opts,
-        )) as unknown as AsrPipeline
-        pipelineInstance = asr
-        return asr
-      }
       pipelinePromise = null
       throw e
     }
@@ -223,40 +207,54 @@ export async function transcribeFile(
   onProgress?: (p: TranscribeProgress) => void,
   range?: AudioRange,
 ): Promise<SubtitleCue[]> {
-  onProgress?.({
-    status: 'loading_model',
-    ratio: 0.05,
-    message: 'Memuat model Whisper tiny (unduh sekali, lalu cache)…',
-  })
-
-  const asr = await loadWhisper((lp) => {
-    const r =
-      typeof lp.progress === 'number' ? Math.min(0.4, 0.05 + lp.progress * 0.35) : 0.15
+  // Model download and audio extraction run in PARALLEL (both can be slow
+  // the first time), with one combined status line.
+  let modelPct = isWhisperReady() ? 1 : 0
+  let audioPct = 0
+  const prep = () => {
     onProgress?.({
       status: 'loading_model',
-      ratio: r,
-      message: lp.file
-        ? `Mengunduh: ${lp.file}`
-        : lp.status || 'Memuat model…',
+      ratio: 0.05 + 0.5 * ((modelPct + audioPct) / 2),
+      message: `Menyiapkan: model ${Math.round(modelPct * 100)}% · audio ${Math.round(audioPct * 100)}%`,
     })
-  })
+  }
+  prep()
 
-  onProgress?.({
-    status: 'extracting_audio',
-    ratio: 0.45,
-    message: 'Mengekstrak audio…',
-  })
-  const audio = await extractAudioFloat32(
-    file,
-    (r) => {
-      onProgress?.({
-        status: 'extracting_audio',
-        ratio: 0.45 + r * 0.15,
-        message: 'Mengekstrak audio…',
-      })
-    },
-    range,
-  )
+  const files = new Map<string, { loaded: number; total: number }>()
+  const [asr, audio] = await Promise.all([
+    loadWhisper((lp) => {
+      if (lp.file && typeof lp.total === 'number' && typeof lp.loaded === 'number') {
+        files.set(lp.file, { loaded: lp.loaded, total: lp.total })
+      } else if (lp.file && lp.status === 'done') {
+        const f = files.get(lp.file)
+        if (f) f.loaded = f.total
+      }
+      let loaded = 0
+      let total = 0
+      for (const f of files.values()) {
+        loaded += f.loaded
+        total += f.total
+      }
+      if (total > 0) modelPct = Math.min(1, loaded / total)
+      prep()
+    }).then((m) => {
+      modelPct = 1
+      prep()
+      return m
+    }),
+    extractAudioFloat32(
+      file,
+      (r) => {
+        audioPct = r
+        prep()
+      },
+      range,
+    ).then((a) => {
+      audioPct = 1
+      prep()
+      return a
+    }),
+  ])
 
   // Limit very long audio for browser stability (~3 min @ 16k)
   const maxSamples = 16000 * MAX_TRANSCRIBE_SEC
@@ -270,11 +268,6 @@ export async function transcribeFile(
     })
   }
 
-  onProgress?.({
-    status: 'transcribing',
-    ratio: 0.65,
-    message: 'Mentranskripsi dengan Whisper…',
-  })
 
   const options: Record<string, unknown> = {
     return_timestamps: true,
@@ -286,7 +279,39 @@ export async function transcribeFile(
     options.task = 'transcribe'
   }
 
-  const result = await asr(clipped, options)
+  // Inference is a single long call with no progress events: show a live
+  // timer so it never looks frozen, and give up after 10 minutes.
+  const audioSec = clipped.length / 16000
+  const t0 = Date.now()
+  const tick = setInterval(() => {
+    const secs = (Date.now() - t0) / 1000
+    onProgress?.({
+      status: 'transcribing',
+      ratio: Math.min(0.95, 0.6 + 0.35 * (secs / (audioSec * 1.5 + 20))),
+      message: `Mentranskripsi… ${Math.round(secs)} dtk berlalu (di HP bisa 1–3 menit)`,
+    })
+  }, 1000)
+  let timer: ReturnType<typeof setTimeout> | undefined
+  let result: Awaited<ReturnType<AsrPipeline>>
+  try {
+    result = await Promise.race([
+      asr(clipped, options),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(
+          () =>
+            reject(
+              new Error(
+                'Transkripsi terlalu lama (lebih dari 10 menit). Coba klip yang lebih pendek.',
+              ),
+            ),
+          600_000,
+        )
+      }),
+    ])
+  } finally {
+    clearInterval(tick)
+    if (timer) clearTimeout(timer)
+  }
 
   let cues: SubtitleCue[] = []
   if (result.chunks && result.chunks.length) {

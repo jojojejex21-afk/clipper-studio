@@ -17,6 +17,9 @@ import { EnergySparkline } from '@/components/autoclip/EnergySparkline'
 import { useProjects } from '@/hooks/useProjects'
 import { useFFmpeg } from '@/hooks/useFFmpeg'
 import { analyzeMoments } from '@/services/momentEngine'
+import { ManualClipPanel } from '@/components/autoclip/ManualClipPanel'
+import { EnhancePanel } from '@/components/autoclip/EnhancePanel'
+import { BatchPipelinePanel } from '@/components/batch/BatchPipelinePanel'
 import { parseBrief } from '@/services/briefParser'
 import { loadBrief } from '@/services/briefStore'
 import { focusRange, initTimelineFromProject } from '@/services/timeline'
@@ -68,7 +71,10 @@ export function AutoClipPage() {
     () => presetFromBrief(brief?.minDurationSec ?? null) ?? 60,
   )
   const [autoSubtitle, setAutoSubtitle] = useState(true)
-  const [enableScene, setEnableScene] = useState(true)
+  const [enableScene, setEnableScene] = useState(false)
+  /** Total audio seconds to sample (spread across long videos) */
+  const [maxAnalysisSec, setMaxAnalysisSec] = useState(150)
+  const [enhanceRange, setEnhanceRange] = useState<{ start: number; end: number } | null>(null)
   const [analyzing, setAnalyzing] = useState(false)
   const [progress, setProgress] = useState<AnalysisProgress | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -109,14 +115,24 @@ export function AutoClipPage() {
     setPreviewClip(null)
 
     try {
+      // First-time FFmpeg.wasm download can take 20–60s — show explicit status
+      if (loadState !== 'ready') {
+        setProgress({
+          phase: 'audio',
+          ratio: 0.02,
+          message: 'Memuat FFmpeg.wasm (sekali unduh ~25MB, lalu cache)…',
+        })
+        await load()
+      }
       const result = await analyzeMoments(
         project.id,
         file,
         project.metadata.durationSec,
         {
           targetDuration: preset,
-          maxClips: 6,
+          maxClips: 8,
           enableScene,
+          maxAnalysisSec,
           signal: ac.signal,
           onProgress: setProgress,
         },
@@ -268,6 +284,67 @@ export function AutoClipPage() {
         </Card>
       ) : (
         <>
+
+          {project?.metadata && (
+            <ManualClipPanel
+              durationSec={project.metadata.durationSec}
+              busy={analyzing || !!exportingId}
+              onPreview={(startSec, endSec) => {
+                setEnhanceRange({ start: startSec, end: endSec })
+                setPreviewClip({
+                  id: `manual_preview`,
+                  projectId: project.id,
+                  startSec,
+                  endSec,
+                  durationSec: endSec - startSec,
+                  score: 1,
+                  reasons: ['balanced'],
+                  label: 'Klip manual',
+                  viralHint: 0,
+                })
+                const el = videoRef.current
+                if (el && project.previewUrl) {
+                  el.currentTime = startSec
+                  void el.play().catch(() => undefined)
+                  const onTime = () => {
+                    if (el.currentTime >= endSec - 0.05) {
+                      el.pause()
+                      el.removeEventListener('timeupdate', onTime)
+                    }
+                  }
+                  el.addEventListener('timeupdate', onTime)
+                }
+              }}
+              onExport={async (startSec, endSec) => {
+                setEnhanceRange({ start: startSec, end: endSec })
+                const file = getFile(project.id)
+                if (!file) {
+                  setError('File tidak tersedia. Unggah ulang di Import.')
+                  return
+                }
+                setError(null)
+                if (loadState !== 'ready') await load()
+                const blob = await runTrim(file, startSec, endSec - startSec)
+                const a = document.createElement('a')
+                a.href = URL.createObjectURL(blob)
+                a.download = `${project.title}-manual-${Math.round(startSec)}s-${Math.round(endSec)}s.mp4`
+                a.click()
+                URL.revokeObjectURL(a.href)
+              }}
+            />
+          )}
+
+          {project && enhanceRange && getFile(project.id) && (
+            <EnhancePanel
+              mainFile={getFile(project.id)!}
+              projectTitle={project.title}
+              rangeStartSec={enhanceRange.start}
+              rangeEndSec={enhanceRange.end}
+              disabled={analyzing || !!exportingId}
+            />
+          )}
+
+
           <Card padding="md" className="space-y-4">
             <label className="block">
               <span className="text-xs font-medium text-cs-text-muted">
@@ -314,7 +391,45 @@ export function AutoClipPage() {
               </div>
             </div>
 
-            <label className="flex items-center justify-between gap-3 py-1">
+            
+            <div>
+              <span className="text-xs font-medium text-cs-text-muted">
+                Kedalaman analisis (video panjang)
+              </span>
+              <div className="mt-1.5 flex flex-wrap gap-1.5">
+                {([
+                  [90, 'Cepat'],
+                  [150, 'Seimbang'],
+                  [240, 'Teliti'],
+                ] as const).map(([sec, label]) => (
+                  <button
+                    key={sec}
+                    type="button"
+                    disabled={analyzing}
+                    onClick={() => setMaxAnalysisSec(sec)}
+                    className={[
+                      'px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors',
+                      maxAnalysisSec === sec
+                        ? 'bg-cs-purple/15 border-cs-purple/40 text-cs-purple'
+                        : 'bg-cs-bg border-cs-border text-cs-text-muted hover:text-cs-text',
+                    ].join(' ')}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+              {project?.metadata && project.metadata.durationSec > 180 && (
+                <p className="text-[11px] text-cs-text-dim mt-1.5 leading-relaxed">
+                  Video ~{Math.round(project.metadata.durationSec / 60)} menit:
+                  sistem memindai <strong className="text-cs-text">banyak titik singkat
+                  di sepanjang video</strong> (bukan 1 jam penuh), lalu mengusulkan
+                  beberapa klip berpotensi tinggi. Matikan analisis adegan agar lebih cepat.
+                  Skor viral = heuristik, bukan jaminan FYP.
+                </p>
+              )}
+            </div>
+
+<label className="flex items-center justify-between gap-3 py-1">
               <span className="text-sm text-cs-text">
                 Analisis perubahan adegan (lebih lambat)
               </span>
@@ -437,7 +552,66 @@ export function AutoClipPage() {
             </section>
           )}
 
-          {analysis && analysis.candidates.length > 0 && (
+          
+          {analysis && analysis.candidates.length > 1 && (
+            <div className="flex flex-wrap gap-2">
+              <Button
+                variant="outline"
+                disabled={!!exportingId || analyzing}
+                leftIcon={
+                  exportingId === '__batch__' ? (
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                  ) : (
+                    <Scissors className="h-4 w-4" />
+                  )
+                }
+                onClick={async () => {
+                  if (!project) return
+                  const file = getFile(project.id)
+                  if (!file) {
+                    setError('File tidak tersedia. Unggah ulang di Import.')
+                    return
+                  }
+                  setExportingId('__batch__')
+                  setError(null)
+                  try {
+                    if (loadState !== 'ready') await load()
+                    for (const c of analysis.candidates) {
+                      const blob = await runTrim(file, c.startSec, c.durationSec)
+                      const a = document.createElement('a')
+                      a.href = URL.createObjectURL(blob)
+                      a.download = `${project.title}-clip-${Math.round(c.startSec)}s.mp4`
+                      a.click()
+                      URL.revokeObjectURL(a.href)
+                      // small gap so browser allows multiple downloads
+                      await new Promise((r) => setTimeout(r, 400))
+                    }
+                  } catch (e) {
+                    setError(e instanceof Error ? e.message : 'Batch potong gagal')
+                  } finally {
+                    setExportingId(null)
+                  }
+                }}
+              >
+                Potong semua kandidat ({analysis.candidates.length})
+              </Button>
+            </div>
+          )}
+
+
+          {analysis && analysis.candidates.length > 0 && project && (
+            <BatchPipelinePanel
+              projectTitle={project.title}
+              file={getFile(project.id) ?? null}
+              candidates={analysis.candidates}
+              runTrim={runTrim}
+              loadFfmpeg={load}
+              ffmpegReady={loadState === 'ready'}
+              disabled={analyzing}
+            />
+          )}
+
+{analysis && analysis.candidates.length > 0 && (
             <section className="space-y-3">
               <h3 className="text-sm font-semibold text-cs-text">
                 Kandidat klip
@@ -448,7 +622,10 @@ export function AutoClipPage() {
                     key={c.id}
                     clip={c}
                     busy={exportingId === c.id}
-                    onPreview={() => handlePreview(c)}
+                    onPreview={() => {
+                      setEnhanceRange({ start: c.startSec, end: c.endSec })
+                      handlePreview(c)
+                    }}
                     onExport={() => handleExport(c)}
                     onOpenEditor={() => openInEditor(c)}
                   />

@@ -1,10 +1,6 @@
 /**
- * Memory-friendly audio extraction.
- *
- * Instead of reading the whole video into an ArrayBuffer and decoding it with
- * Web Audio (peak RAM ≈ file + copy + 44.1 kHz float PCM), we let FFmpeg.wasm
- * read the file through WORKERFS (no copy of the input) and emit small mono
- * PCM (s16le) at a low sample rate.
+ * Memory-friendly audio extraction via FFmpeg.wasm + WORKERFS.
+ * Supports multi-segment extract in one mount (critical for 30–60 min videos).
  */
 
 import { FFFSType } from '@ffmpeg/ffmpeg'
@@ -12,53 +8,108 @@ import { getFFmpeg } from '@/services/ffmpeg'
 
 export type ExtractOptions = {
   sampleRate: number
-  /** Only read the first N seconds (null = whole file) */
   maxSeconds?: number | null
-  /** Start reading at this position (fast seek) */
   startSec?: number
   signal?: AbortSignal
+}
+
+export type SegmentSpec = {
+  startSec: number
+  maxSeconds: number
 }
 
 function assertNotAborted(signal?: AbortSignal) {
   if (signal?.aborted) throw new DOMException('Dibatalkan', 'AbortError')
 }
 
-/** Mono Float32 PCM in [-1, 1] at `sampleRate`. */
+function s16leToFloat32(data: Uint8Array): Float32Array {
+  const n = Math.floor(data.byteLength / 2)
+  const view = new DataView(data.buffer, data.byteOffset, n * 2)
+  const out = new Float32Array(n)
+  for (let i = 0; i < n; i++) out[i] = view.getInt16(i * 2, true) / 32768
+  return out
+}
+
+/** Single segment mono Float32 PCM. */
 export async function extractMonoPcm(
   file: File,
   { sampleRate, maxSeconds = null, startSec = 0, signal }: ExtractOptions,
 ): Promise<Float32Array> {
+  const parts = await extractMonoPcmSegments(file, sampleRate, [
+    { startSec, maxSeconds: maxSeconds ?? 99999 },
+  ], signal)
+  return parts[0] ?? new Float32Array(0)
+}
+
+/**
+ * Extract many short windows with ONE mount — much faster for long videos.
+ * Uses input-seek (-ss before -i) so FFmpeg does not decode from t=0 each time.
+ */
+export async function extractMonoPcmSegments(
+  file: File,
+  sampleRate: number,
+  segments: SegmentSpec[],
+  signal?: AbortSignal,
+  onSegment?: (index: number, total: number) => void,
+): Promise<Float32Array[]> {
   assertNotAborted(signal)
+  if (!segments.length) return []
+
   const ffmpeg = await getFFmpeg()
   assertNotAborted(signal)
 
   const mountDir = `/in_${Date.now().toString(36)}`
-  const outName = `pcm_${Date.now().toString(36)}.raw`
   let mounted = false
+  const outNames: string[] = []
 
   try {
     await ffmpeg.createDir(mountDir)
     await ffmpeg.mount(FFFSType.WORKERFS, { files: [file] }, mountDir)
     mounted = true
 
-    const args: string[] = []
-    if (startSec > 0) args.push('-ss', String(startSec))
-    args.push('-i', `${mountDir}/${file.name}`)
-    if (maxSeconds != null) args.push('-t', String(maxSeconds))
-    args.push('-vn', '-ac', '1', '-ar', String(sampleRate), '-f', 's16le', outName)
+    const results: Float32Array[] = []
 
-    const code = await ffmpeg.exec(args)
-    if (code !== 0) throw new Error('FFmpeg gagal mengekstrak audio')
-    assertNotAborted(signal)
+    for (let i = 0; i < segments.length; i++) {
+      assertNotAborted(signal)
+      onSegment?.(i, segments.length)
+      const { startSec, maxSeconds } = segments[i]
+      const outName = `pcm_${i}_${Date.now().toString(36)}.raw`
+      outNames.push(outName)
 
-    const data = (await ffmpeg.readFile(outName)) as Uint8Array
-    const n = Math.floor(data.byteLength / 2)
-    const view = new DataView(data.buffer, data.byteOffset, n * 2)
-    const out = new Float32Array(n)
-    for (let i = 0; i < n; i++) out[i] = view.getInt16(i * 2, true) / 32768
-    return out
+      const args: string[] = [
+        '-ss',
+        String(Math.max(0, startSec)),
+        '-i',
+        `${mountDir}/${file.name}`,
+        '-t',
+        String(Math.max(1, maxSeconds)),
+        '-vn',
+        '-ac',
+        '1',
+        '-ar',
+        String(sampleRate),
+        '-f',
+        's16le',
+        '-y',
+        outName,
+      ]
+
+      const code = await ffmpeg.exec(args)
+      if (code !== 0) {
+        results.push(new Float32Array(0))
+        continue
+      }
+      assertNotAborted(signal)
+      const data = (await ffmpeg.readFile(outName)) as Uint8Array
+      results.push(s16leToFloat32(data))
+      await ffmpeg.deleteFile(outName).catch(() => undefined)
+    }
+
+    return results
   } finally {
-    await ffmpeg.deleteFile(outName).catch(() => undefined)
+    for (const n of outNames) {
+      await ffmpeg.deleteFile(n).catch(() => undefined)
+    }
     if (mounted) await ffmpeg.unmount(mountDir).catch(() => undefined)
     await ffmpeg.deleteDir(mountDir).catch(() => undefined)
   }

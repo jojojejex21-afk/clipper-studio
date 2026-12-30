@@ -10,7 +10,7 @@
  * Labels like "potensi viral" are ranking hints only.
  */
 
-import { extractMonoPcm } from '@/services/audioExtract'
+import { extractMonoPcm, extractMonoPcmSegments } from '@/services/audioExtract'
 import type {
   AnalysisProgress,
   AnalysisResult,
@@ -26,6 +26,11 @@ export type AnalyzeOptions = {
   hopSec?: number
   /** Enable sparse visual scene sampling (slower) */
   enableScene?: boolean
+  /**
+   * Max seconds of audio to analyse in total (default 120).
+   * Long videos are sampled as several short windows across the timeline.
+   */
+  maxAnalysisSec?: number
   onProgress?: (p: AnalysisProgress) => void
   signal?: AbortSignal
 }
@@ -34,45 +39,87 @@ function assertNotAborted(signal?: AbortSignal) {
   if (signal?.aborted) throw new DOMException('Analisis dibatalkan', 'AbortError')
 }
 
-/** Decode audio to mono Float32Array via Web Audio */
-async function decodeMono(
+/** Preferred: FFmpeg 8 kHz mono with time limit. Fallback: Web Audio (capped). */
+async function decodeMonoSegment(
   file: File,
+  startSec: number,
+  maxSeconds: number,
   signal?: AbortSignal,
+  onMsg?: (m: string) => void,
 ): Promise<{ samples: Float32Array; sampleRate: number }> {
   assertNotAborted(signal)
-
-  // Preferred path: FFmpeg → 8 kHz mono (low RAM). Energy analysis needs no more.
+  onMsg?.('Mengekstrak audio (FFmpeg, 8 kHz)…')
   try {
-    const samples = await extractMonoPcm(file, { sampleRate: 8000, signal })
+    const samples = await extractMonoPcm(file, {
+      sampleRate: 8000,
+      maxSeconds,
+      startSec,
+      signal,
+    })
     if (samples.length > 0) return { samples, sampleRate: 8000 }
   } catch (e) {
     if (e instanceof DOMException && e.name === 'AbortError') throw e
-    // fall through to Web Audio fallback
+    onMsg?.('FFmpeg gagal, mencoba Web Audio…')
   }
 
   const buf = await file.arrayBuffer()
   assertNotAborted(signal)
-
   const Ctx =
     window.AudioContext ||
     (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext
   const ctx = new Ctx()
   try {
-    const audio = await ctx.decodeAudioData(buf)
-    const ch = audio.getChannelData(0)
-    // Mixdown if stereo
+    const audio = await ctx.decodeAudioData(buf.slice(0))
+    const rate = audio.sampleRate
+    const startS = Math.floor(startSec * rate)
+    const len = Math.floor(maxSeconds * rate)
+    const ch0 = audio.getChannelData(0)
+    const endS = Math.min(ch0.length, startS + len)
+    const slice = ch0.subarray(Math.max(0, startS), endS)
     if (audio.numberOfChannels > 1) {
-      const mixed = new Float32Array(ch.length)
+      const mixed = new Float32Array(slice.length)
       for (let c = 0; c < audio.numberOfChannels; c++) {
         const data = audio.getChannelData(c)
-        for (let i = 0; i < data.length; i++) mixed[i] += data[i] / audio.numberOfChannels
+        const part = data.subarray(Math.max(0, startS), endS)
+        for (let i = 0; i < part.length; i++) mixed[i] += part[i] / audio.numberOfChannels
       }
-      return { samples: mixed, sampleRate: audio.sampleRate }
+      return { samples: mixed, sampleRate: rate }
     }
-    return { samples: ch, sampleRate: audio.sampleRate }
+    return { samples: new Float32Array(slice), sampleRate: rate }
   } finally {
     await ctx.close().catch(() => undefined)
   }
+}
+
+/**
+ * Long videos: several short windows spread across the timeline
+ * so we never decode the full 20–40 minutes in one go.
+ */
+function planWindows(
+  durationSec: number,
+  maxAnalysisSec: number,
+): Array<{ startSec: number; maxSeconds: number }> {
+  // Short video: one pass
+  if (durationSec <= maxAnalysisSec + 10) {
+    return [{ startSec: 0, maxSeconds: Math.min(durationSec, maxAnalysisSec) }]
+  }
+
+  // Long video (30–60+ min): many short probes spread evenly across full length.
+  // Total audio decoded ≈ maxAnalysisSec, never the full hour.
+  const windowLen = durationSec >= 3600 ? 12 : durationSec >= 1800 ? 15 : 20
+  const n = Math.min(
+    24,
+    Math.max(8, Math.round(maxAnalysisSec / windowLen)),
+  )
+  const each = maxAnalysisSec / n
+  const usable = Math.max(0, durationSec - each)
+  const windows: Array<{ startSec: number; maxSeconds: number }> = []
+  for (let i = 0; i < n; i++) {
+    const frac = n === 1 ? 0 : i / (n - 1)
+    const start = Math.floor(frac * usable)
+    windows.push({ startSec: start, maxSeconds: Math.ceil(each) })
+  }
+  return windows
 }
 
 /** RMS energy per hop window */
@@ -397,52 +444,131 @@ export async function analyzeMoments(
   durationSec: number,
   options: AnalyzeOptions,
 ): Promise<AnalysisResult> {
-  const hopSec = options.hopSec ?? 0.5
-  const maxClips = options.maxClips ?? 6
-  const enableScene = options.enableScene ?? true
+  // Defaults tuned for 30–60 min long-form → many short clips
+  const maxAnalysisSec =
+    options.maxAnalysisSec ??
+    (durationSec >= 3600 ? 180 : durationSec >= 1800 ? 150 : durationSec >= 600 ? 120 : 90)
+  const hopSec =
+    options.hopSec ?? (durationSec > 1800 ? 1.5 : durationSec > 600 ? 1.0 : 0.5)
+  const maxClips =
+    options.maxClips ??
+    (durationSec >= 3600 ? 16 : durationSec >= 1800 ? 12 : durationSec >= 600 ? 10 : 6)
+  const enableScene = options.enableScene === true && durationSec <= 400
   const onProgress = options.onProgress
   const signal = options.signal
 
-  onProgress?.({
-    phase: 'audio',
-    ratio: 0.05,
-    message: 'Mendekode audio…',
-  })
-
-  const { samples, sampleRate } = await decodeMono(file, signal)
-  assertNotAborted(signal)
+  const windows = planWindows(durationSec, maxAnalysisSec)
+  const sampleRate = 4000 // energy-only; half of 8 kHz → faster + less RAM
 
   onProgress?.({
     phase: 'audio',
-    ratio: 0.35,
-    message: 'Menghitung energi suara…',
+    ratio: 0.04,
+    message:
+      durationSec >= 600
+        ? `Video ~${Math.round(durationSec / 60)} mnt → ${windows.length} titik sampel (total audio ≤${maxAnalysisSec}s)`
+        : 'Menyiapkan ekstraksi audio…',
   })
 
-  const energySeries = computeEnergySeries(samples, sampleRate, hopSec)
+  const binCount = Math.max(1, Math.ceil(durationSec / hopSec))
+  const energyAcc = new Float32Array(binCount)
+  const energyN = new Uint16Array(binCount)
+
+  // Batch extract: one FFmpeg mount for all windows
+  onProgress?.({
+    phase: 'audio',
+    ratio: 0.08,
+    message: 'FFmpeg: mengekstrak jendela audio…',
+  })
+
+  let pcmParts: Float32Array[] = []
+  try {
+    pcmParts = await extractMonoPcmSegments(
+      file,
+      sampleRate,
+      windows,
+      signal,
+      (i, total) => {
+        onProgress?.({
+          phase: 'audio',
+          ratio: 0.08 + (i / Math.max(1, total)) * 0.55,
+          message: `Sampel audio ${i + 1}/${total} @ ${windows[i]?.startSec ?? 0}s…`,
+        })
+      },
+    )
+  } catch (e) {
+    if (e instanceof DOMException && e.name === 'AbortError') throw e
+    // Fallback: sequential decodeMonoSegment if available path fails
+    onProgress?.({
+      phase: 'audio',
+      ratio: 0.1,
+      message: 'Batch gagal, mode cadangan per jendela…',
+    })
+    for (let wi = 0; wi < windows.length; wi++) {
+      assertNotAborted(signal)
+      const w = windows[wi]
+      try {
+        const { samples } = await decodeMonoSegment(
+          file,
+          w.startSec,
+          w.maxSeconds,
+          signal,
+        )
+        pcmParts.push(samples)
+      } catch {
+        pcmParts.push(new Float32Array(0))
+      }
+      onProgress?.({
+        phase: 'audio',
+        ratio: 0.1 + (wi / windows.length) * 0.5,
+        message: `Cadangan ${wi + 1}/${windows.length}…`,
+      })
+    }
+  }
+
+  for (let wi = 0; wi < windows.length; wi++) {
+    const samples = pcmParts[wi]
+    if (!samples?.length) continue
+    const w = windows[wi]
+    const local = computeEnergySeries(samples, sampleRate, hopSec)
+    for (let i = 0; i < local.length; i++) {
+      const tSec = w.startSec + i * hopSec
+      const bin = Math.min(binCount - 1, Math.max(0, Math.floor(tSec / hopSec)))
+      energyAcc[bin] += local[i]
+      energyN[bin] += 1
+    }
+  }
+
+  const energySeries: number[] = []
+  for (let i = 0; i < binCount; i++) {
+    energySeries.push(energyN[i] ? energyAcc[i] / energyN[i] : 0)
+  }
+  for (let i = 1; i < energySeries.length - 1; i++) {
+    if (energySeries[i] === 0 && (energySeries[i - 1] > 0 || energySeries[i + 1] > 0)) {
+      energySeries[i] = ((energySeries[i - 1] || 0) + (energySeries[i + 1] || 0)) / 2
+    }
+  }
 
   let sceneSeries: number[] = []
-  if (enableScene && durationSec > 0 && durationSec <= 1800) {
-    // Cap visual analysis at 30 min; sampling is bounded to ~240 frames
+  if (enableScene) {
     onProgress?.({
       phase: 'video',
-      ratio: 0.4,
-      message: 'Memindai perubahan adegan…',
+      ratio: 0.7,
+      message: 'Scene scan (video pendek saja)…',
     })
     try {
-      const sceneStep = Math.max(hopSec, durationSec / 240)
+      const sceneStep = Math.max(1, Math.min(durationSec, 120) / 60)
       const coarse = await computeSceneSeries(
         file,
-        durationSec,
+        Math.min(durationSec, 120),
         sceneStep,
         (r) =>
           onProgress?.({
             phase: 'video',
-            ratio: 0.4 + r * 0.45,
-            message: 'Memindai perubahan adegan…',
+            ratio: 0.7 + r * 0.15,
+            message: 'Memindai adegan…',
           }),
         signal,
       )
-      // Stretch the sparse samples back onto the energy time grid
       sceneSeries = Array.from({ length: energySeries.length }, (_, i) =>
         coarse.length
           ? coarse[Math.min(coarse.length - 1, Math.floor((i * hopSec) / sceneStep))]
@@ -451,18 +577,12 @@ export async function analyzeMoments(
     } catch {
       sceneSeries = []
     }
-  } else if (enableScene && durationSec > 1800) {
-    onProgress?.({
-      phase: 'video',
-      ratio: 0.5,
-      message: 'Analisis visual dilewati (video > 30 menit)…',
-    })
   }
 
   onProgress?.({
     phase: 'scoring',
     ratio: 0.92,
-    message: 'Menyusun kandidat klip…',
+    message: 'Menyusun kandidat klip tersebar…',
   })
 
   const candidates = buildCandidates(
@@ -475,7 +595,13 @@ export async function analyzeMoments(
     maxClips,
   )
 
-  onProgress?.({ phase: 'done', ratio: 1, message: 'Selesai' })
+  onProgress?.({
+    phase: 'done',
+    ratio: 1,
+    message: candidates.length
+      ? `Selesai — ${candidates.length} klip kandidat dari video ${Math.round(durationSec / 60)} mnt`
+      : 'Selesai — tidak ada kandidat (coba mode Teliti)',
+  })
 
   return {
     projectId,

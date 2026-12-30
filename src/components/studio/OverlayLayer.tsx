@@ -6,6 +6,8 @@ interface OverlayLayerProps {
   currentTime: number
   onSelect?: (id: string) => void
   selectedId?: string | null
+  /** Drag to reposition (percent 0–100) */
+  onMove?: (id: string, x: number, y: number) => void
 }
 
 export function OverlayLayer({
@@ -13,6 +15,7 @@ export function OverlayLayer({
   currentTime,
   onSelect,
   selectedId,
+  onMove,
 }: OverlayLayerProps) {
   const [ref, scale] = useContainerScale<HTMLDivElement>()
 
@@ -35,9 +38,33 @@ export function OverlayLayer({
                 e.stopPropagation()
                 onSelect?.(o.id)
               }}
+              onPointerDown={(e) => {
+                if (!onMove) return
+                e.preventDefault()
+                e.stopPropagation()
+                onSelect?.(o.id)
+                const parent = ref.current
+                if (!parent) return
+                const rect = parent.getBoundingClientRect()
+                const onMovePtr = (ev: PointerEvent) => {
+                  const x = ((ev.clientX - rect.left) / rect.width) * 100
+                  const y = ((ev.clientY - rect.top) / rect.height) * 100
+                  onMove(
+                    o.id,
+                    Math.min(98, Math.max(2, x)),
+                    Math.min(98, Math.max(2, y)),
+                  )
+                }
+                const onUp = () => {
+                  window.removeEventListener('pointermove', onMovePtr)
+                  window.removeEventListener('pointerup', onUp)
+                }
+                window.addEventListener('pointermove', onMovePtr)
+                window.addEventListener('pointerup', onUp)
+              }}
               className={[
-                'pointer-events-auto absolute cursor-pointer select-none',
-                selectedId === o.id ? 'ring-2 ring-cs-gold' : '',
+                'pointer-events-auto absolute cursor-grab active:cursor-grabbing select-none',
+                selectedId === o.id ? 'ring-2 ring-cs-gold z-10' : '',
               ].join(' ')}
               style={{
                 left: `${o.x}%`,
@@ -56,7 +83,7 @@ export function OverlayLayer({
                 borderRadius: o.background ? size * 0.3 : undefined,
                 WebkitTextStroke:
                   o.outlineWidth && o.outlineWidth > 0
-                    ? `${o.outlineWidth * scale * 2}px ${o.outlineColor ?? '#000'}`
+                    ? `${o.outlineWidth * scale * 0.15}px ${o.outlineColor ?? '#000'}`
                     : undefined,
                 paintOrder: 'stroke fill',
                 textShadow:
@@ -65,7 +92,21 @@ export function OverlayLayer({
                     : undefined,
               }}
             >
-              {o.uppercase ? o.text.toUpperCase() : o.text}
+              {o.imageUrl ? (
+                <img
+                  src={o.imageUrl}
+                  alt=""
+                  draggable={false}
+                  style={{
+                    width: (o.imageSize ?? 48) * scale,
+                    height: 'auto',
+                    display: 'block',
+                    margin: '0 auto 4px',
+                    borderRadius: 6,
+                  }}
+                />
+              ) : null}
+              {o.text ? (o.uppercase ? o.text.toUpperCase() : o.text) : null}
             </button>
           )
         })}

@@ -90,7 +90,7 @@ export function BriefPage() {
           Brief Kampanye
         </h2>
         <p className="text-sm text-cs-text-muted mt-0.5">
-          Tempel brief dari Clippo atau platform lain. Aplikasi mengambil aturannya
+          Tempel brief dari platform kampanye mana pun. Aplikasi mengambil aturannya
           dan mengecek klip Anda.
         </p>
       </div>

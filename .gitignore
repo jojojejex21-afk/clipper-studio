@@ -22,3 +22,6 @@ dist-ssr
 *.njsproj
 *.sln
 *.sw?
+
+# Lockfile pointing to an unreachable internal registry made Netlify builds hang
+package-lock.json

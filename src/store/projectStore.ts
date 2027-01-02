@@ -1,10 +1,13 @@
 /**
- * In-memory project store + localStorage metadata.
- * Video blobs stay as Object URLs in memory (not persisted across refresh).
+ * Project store. Metadata lives in localStorage; the source video and all
+ * editing state (analysis, subtitles, overlays, timeline, prepared clips) are
+ * saved to IndexedDB and restored on startup, so a refresh no longer loses
+ * the work.
  */
 
 import type {
   AnalysisResult,
+  ClipPrep,
   OverlayItem,
   ProjectSummary,
   SubtitleStyle,
@@ -15,6 +18,15 @@ import type {
   YouTubeInfo,
 } from '@/types'
 import { DEFAULT_SUBTITLE_STYLE, DEFAULT_VIDEO_FX } from '@/types'
+import {
+  clearAllData,
+  deleteProjectData,
+  loadFile,
+  loadState,
+  requestPersistentStorage,
+  saveFile,
+  saveState,
+} from '@/services/persist'
 
 const STORAGE_KEY = 'clipper-studio-projects-meta-v2'
 
@@ -28,10 +40,57 @@ const subtitleMap = new Map<string, SubtitleTrack>()
 const overlayMap = new Map<string, OverlayItem[]>()
 const fxMap = new Map<string, VideoFx>()
 const timelineMap = new Map<string, TimelineState>()
+const prepMap = new Map<string, Record<string, ClipPrep>>()
 
-function emit() {
+/** Bumped on every change so React consumers re-render (see useProjects). */
+let version = 0
+export function getVersion(): number {
+  return version
+}
+
+type Snapshot = {
+  analysis?: AnalysisResult
+  subtitle?: SubtitleTrack
+  overlays?: OverlayItem[]
+  fx?: VideoFx
+  timeline?: TimelineState
+  prep?: Record<string, ClipPrep>
+}
+
+const dirty = new Set<string>()
+let persistTimer: ReturnType<typeof setTimeout> | null = null
+
+function snapshotOf(id: string): Snapshot {
+  return {
+    analysis: analysisMap.get(id),
+    subtitle: subtitleMap.get(id),
+    overlays: overlayMap.get(id),
+    fx: fxMap.get(id),
+    timeline: timelineMap.get(id),
+    prep: prepMap.get(id),
+  }
+}
+
+function schedulePersist() {
+  if (persistTimer) return
+  persistTimer = setTimeout(() => {
+    persistTimer = null
+    persistMeta()
+    for (const id of dirty) void saveState(id, snapshotOf(id))
+    dirty.clear()
+  }, 700)
+}
+
+function markDirty(projectId: string) {
+  dirty.add(projectId)
+  schedulePersist()
+}
+
+function emit(projectId?: string) {
+  version++
   listeners.forEach((l) => l())
-  persistMeta()
+  if (projectId) dirty.add(projectId)
+  schedulePersist()
 }
 
 function persistMeta() {
@@ -63,6 +122,32 @@ function loadMeta() {
 }
 
 loadMeta()
+
+/** Restore videos and editing state saved in a previous session. */
+async function hydrate() {
+  requestPersistentStorage()
+  for (const p of [...projects]) {
+    const st = await loadState<Snapshot>(p.id)
+    if (st) {
+      if (st.analysis) analysisMap.set(p.id, st.analysis)
+      if (st.subtitle) subtitleMap.set(p.id, st.subtitle)
+      if (st.overlays) overlayMap.set(p.id, st.overlays)
+      if (st.fx) fxMap.set(p.id, st.fx)
+      if (st.timeline) timelineMap.set(p.id, st.timeline)
+      if (st.prep) prepMap.set(p.id, st.prep)
+    }
+    const file = await loadFile(p.id)
+    if (file) {
+      fileMap.set(p.id, file)
+      const url = URL.createObjectURL(file)
+      projects = projects.map((x) =>
+        x.id === p.id ? { ...x, previewUrl: url, hasLocalFile: true } : x,
+      )
+    }
+  }
+  emit()
+}
+void hydrate()
 
 export function subscribe(listener: Listener): () => void {
   listeners.add(listener)
@@ -107,6 +192,7 @@ export function createProjectFromFile(
 
   projects = [project, ...projects]
   emit()
+  void saveFile(id, file)
   return project
 }
 
@@ -161,6 +247,7 @@ export function attachLocalFile(
 
   const previewUrl = URL.createObjectURL(file)
   fileMap.set(id, file)
+  void saveFile(id, file)
   updateProject(id, {
     previewUrl,
     processedUrl: undefined,
@@ -216,6 +303,9 @@ export function removeProject(id: string): void {
   overlayMap.delete(id)
   fxMap.delete(id)
   timelineMap.delete(id)
+  prepMap.delete(id)
+  dirty.delete(id)
+  void deleteProjectData(id)
   projects = projects.filter((x) => x.id !== id)
   emit()
 }
@@ -231,13 +321,16 @@ export function clearAllProjects(): void {
   overlayMap.clear()
   fxMap.clear()
   timelineMap.clear()
+  prepMap.clear()
+  dirty.clear()
+  void clearAllData()
   projects = []
   emit()
 }
 
 export function setAnalysis(result: AnalysisResult): void {
   analysisMap.set(result.projectId, result)
-  emit()
+  emit(result.projectId)
 }
 
 export function getAnalysis(projectId: string): AnalysisResult | undefined {
@@ -246,7 +339,7 @@ export function getAnalysis(projectId: string): AnalysisResult | undefined {
 
 export function clearAnalysis(projectId: string): void {
   analysisMap.delete(projectId)
-  emit()
+  emit(projectId)
 }
 
 let analysesCache: AnalysisResult[] = []
@@ -271,7 +364,7 @@ export function getAllAnalyses(): AnalysisResult[] {
 
 export function setSubtitleTrack(track: SubtitleTrack): void {
   subtitleMap.set(track.projectId, track)
-  emit()
+  emit(track.projectId)
 }
 
 export function getSubtitleTrack(projectId: string): SubtitleTrack | undefined {
@@ -282,7 +375,7 @@ export function updateSubtitleStyle(projectId: string, style: Partial<SubtitleSt
   const t = subtitleMap.get(projectId)
   if (!t) return
   subtitleMap.set(projectId, { ...t, style: { ...t.style, ...style } })
-  emit()
+  emit(projectId)
 }
 
 export function getOverlays(projectId: string): OverlayItem[] {
@@ -291,13 +384,13 @@ export function getOverlays(projectId: string): OverlayItem[] {
 
 export function setOverlays(projectId: string, items: OverlayItem[]): void {
   overlayMap.set(projectId, items)
-  emit()
+  emit(projectId)
 }
 
 export function addOverlay(projectId: string, item: OverlayItem): void {
   const list = overlayMap.get(projectId) ?? []
   overlayMap.set(projectId, [...list, item])
-  emit()
+  emit(projectId)
 }
 
 export function updateOverlay(
@@ -310,7 +403,7 @@ export function updateOverlay(
     projectId,
     list.map((o) => (o.id === overlayId ? { ...o, ...patch } : o)),
   )
-  emit()
+  emit(projectId)
 }
 
 export function removeOverlay(projectId: string, overlayId: string): void {
@@ -319,7 +412,7 @@ export function removeOverlay(projectId: string, overlayId: string): void {
     projectId,
     list.filter((o) => o.id !== overlayId),
   )
-  emit()
+  emit(projectId)
 }
 
 export function ensureDefaultStyle(): SubtitleStyle {
@@ -329,7 +422,7 @@ export function ensureDefaultStyle(): SubtitleStyle {
 
 export function setProjectFx(projectId: string, fx: VideoFx): void {
   fxMap.set(projectId, { ...fx })
-  emit()
+  emit(projectId)
 }
 
 export function getProjectFx(projectId: string): VideoFx {
@@ -343,8 +436,21 @@ export function getProjectFx(projectId: string): VideoFx {
  */
 export function setTimelineState(projectId: string, state: TimelineState): void {
   timelineMap.set(projectId, state)
+  markDirty(projectId)
 }
 
 export function getTimelineState(projectId: string): TimelineState | undefined {
   return timelineMap.get(projectId)
+}
+
+
+/** Prepared subtitles + hook per Auto Clip candidate (stable reference). */
+const EMPTY_PREPS: Record<string, ClipPrep> = {}
+export function getClipPreps(projectId: string): Record<string, ClipPrep> {
+  return prepMap.get(projectId) ?? EMPTY_PREPS
+}
+
+export function setClipPrep(projectId: string, prep: ClipPrep): void {
+  prepMap.set(projectId, { ...(prepMap.get(projectId) ?? {}), [prep.clipId]: prep })
+  emit(projectId)
 }

@@ -1,14 +1,25 @@
-import { Play, Scissors, Sparkles, Clapperboard } from 'lucide-react'
+import type { ReactNode } from 'react'
+import { Play, Scissors, Sparkles, Clapperboard, Loader2, Wand2, X } from 'lucide-react'
 import type { ClipCandidate } from '@/types'
 import { Card } from '@/components/ui/Card'
 import { Badge } from '@/components/ui/Badge'
 import { Button } from '@/components/ui/Button'
 import { formatDuration } from '@/services/ffmpeg'
 
+export type ClipPrepState = {
+  state: 'idle' | 'running' | 'done' | 'error'
+  message?: string
+}
+
 interface ClipCandidateCardProps {
   clip: ClipCandidate
   busy?: boolean
-  onPreview: () => void
+  prep: ClipPrepState
+  viewing: boolean
+  /** Inline 9:16 player (shown while viewing) */
+  preview?: ReactNode
+  onView: () => void
+  onPrepare: () => void
   onExport: () => void
   onOpenEditor: () => void
 }
@@ -16,7 +27,11 @@ interface ClipCandidateCardProps {
 export function ClipCandidateCard({
   clip,
   busy,
-  onPreview,
+  prep,
+  viewing,
+  preview,
+  onView,
+  onPrepare,
   onExport,
   onOpenEditor,
 }: ClipCandidateCardProps) {
@@ -49,9 +64,52 @@ export function ClipCandidateCard({
         <Badge variant="gold">score {clip.score.toFixed(2)}</Badge>
       </div>
 
+      <div className="text-xs">
+        {prep.state === 'done' && (
+          <Badge variant="success">Subtitle &amp; hook siap</Badge>
+        )}
+        {prep.state === 'running' && (
+          <span className="flex items-center gap-1.5 text-cs-text-muted">
+            <Loader2 className="h-3.5 w-3.5 animate-spin shrink-0" />
+            {prep.message ?? 'Menyiapkan subtitle & hook…'}
+          </span>
+        )}
+        {prep.state === 'error' && (
+          <span className="text-cs-warning">
+            {prep.message ?? 'Gagal menyiapkan.'}{' '}
+            <button type="button" className="underline" onClick={onPrepare}>
+              Coba lagi
+            </button>
+          </span>
+        )}
+        {prep.state === 'idle' && (
+          <button
+            type="button"
+            onClick={onPrepare}
+            className="flex items-center gap-1.5 text-cs-gold underline"
+          >
+            <Wand2 className="h-3.5 w-3.5" />
+            Siapkan subtitle &amp; hook
+          </button>
+        )}
+      </div>
+
+      {viewing && preview}
+
       <div className="flex flex-wrap gap-2 mt-auto">
         <Button
           variant="primary"
+          size="sm"
+          leftIcon={
+            viewing ? <X className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />
+          }
+          onClick={onView}
+          disabled={busy}
+        >
+          {viewing ? 'Tutup' : 'Lihat hasil'}
+        </Button>
+        <Button
+          variant="secondary"
           size="sm"
           leftIcon={<Clapperboard className="h-3.5 w-3.5" />}
           onClick={onOpenEditor}
@@ -60,22 +118,13 @@ export function ClipCandidateCard({
           Buka di Editor
         </Button>
         <Button
-          variant="secondary"
-          size="sm"
-          leftIcon={<Play className="h-3.5 w-3.5" />}
-          onClick={onPreview}
-          disabled={busy}
-        >
-          Preview
-        </Button>
-        <Button
           variant="outline"
           size="sm"
           leftIcon={<Scissors className="h-3.5 w-3.5" />}
           onClick={onExport}
           disabled={busy}
         >
-          Potong & Unduh
+          Potong &amp; Unduh
         </Button>
       </div>
     </Card>

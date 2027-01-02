@@ -13,10 +13,18 @@ import { Card } from '@/components/ui/Card'
 import { Button } from '@/components/ui/Button'
 import { Badge } from '@/components/ui/Badge'
 import { ClipCandidateCard } from '@/components/autoclip/ClipCandidateCard'
+import { ClipPreview } from '@/components/autoclip/ClipPreview'
 import { EnergySparkline } from '@/components/autoclip/EnergySparkline'
 import { useProjects } from '@/hooks/useProjects'
 import { useFFmpeg } from '@/hooks/useFFmpeg'
 import { analyzeMoments } from '@/services/momentEngine'
+import { transcribeFile } from '@/services/whisper'
+import {
+  buildHookOverlay,
+  buildOpusOverlays,
+  pickHookText,
+} from '@/services/opusStyleClip'
+import { resolveSubtitleStyle } from '@/lib/styles'
 import { ManualClipPanel } from '@/components/autoclip/ManualClipPanel'
 import { EnhancePanel } from '@/components/autoclip/EnhancePanel'
 import { BatchPipelinePanel } from '@/components/batch/BatchPipelinePanel'
@@ -25,10 +33,12 @@ import { loadBrief } from '@/services/briefStore'
 import { focusRange, initTimelineFromProject } from '@/services/timeline'
 import type {
   AnalysisProgress,
+  OverlayItem,
   ClipCandidate,
   ClipDurationPreset,
 } from '@/types'
 import { formatDuration } from '@/services/ffmpeg'
+import { exportOpusStyleClip } from '@/services/opusStyleClip'
 
 const PRESETS: { value: ClipDurationPreset; label: string }[] = [
   { value: 30, label: '30 dtk' },
@@ -45,6 +55,15 @@ function presetFromBrief(minSec: number | null): ClipDurationPreset | null {
   return opts.find((o) => typeof o === 'number' && o >= minSec) ?? 90
 }
 
+/** Clip-local overlay times (0-based) → source-video times for preview/editor. */
+function toSourceTime(list: OverlayItem[], clip: ClipCandidate): OverlayItem[] {
+  return list.map((o) => ({
+    ...o,
+    startSec: clip.startSec + o.startSec,
+    endSec: clip.startSec + (o.endSec ?? clip.durationSec),
+  }))
+}
+
 export function AutoClipPage() {
   const navigate = useNavigate()
   const {
@@ -55,8 +74,12 @@ export function AutoClipPage() {
     setProcessedBlob,
     update,
     getSubtitleTrack,
+    setSubtitleTrack,
     getOverlays,
+    setOverlays,
     setTimelineState,
+    getClipPreps,
+    setClipPrep,
   } = useProjects()
   const { loadState, load, runTrim } = useFFmpeg()
 
@@ -71,6 +94,8 @@ export function AutoClipPage() {
     () => presetFromBrief(brief?.minDurationSec ?? null) ?? 60,
   )
   const [autoSubtitle, setAutoSubtitle] = useState(true)
+  const [autoHook, setAutoHook] = useState(true)
+  const [opusProgress, setOpusProgress] = useState<string | null>(null)
   const [enableScene, setEnableScene] = useState(false)
   /** Total audio seconds to sample (spread across long videos) */
   const [maxAnalysisSec, setMaxAnalysisSec] = useState(150)
@@ -81,11 +106,92 @@ export function AutoClipPage() {
   const [exportingId, setExportingId] = useState<string | null>(null)
   const [previewClip, setPreviewClip] = useState<ClipCandidate | null>(null)
   const abortRef = useRef<AbortController | null>(null)
+  const [viewingId, setViewingId] = useState<string | null>(null)
+  const [prepStatus, setPrepStatus] = useState<
+    Record<string, { state: 'running' | 'error'; message: string }>
+  >({})
+  // Whisper can only do one job at a time: queue the clips
+  const prepChain = useRef<Promise<void>>(Promise.resolve())
+  const prepCancel = useRef(false)
   const videoRef = useRef<HTMLVideoElement>(null)
 
   const project = readyProjects.find((p) => p.id === projectId) ?? readyProjects[0]
   const effectiveId = project?.id ?? ''
   const analysis = effectiveId ? getAnalysis(effectiveId) : undefined
+
+  const preps = effectiveId ? getClipPreps(effectiveId) : {}
+  const briefLang: 'id' | 'en' =
+    brief?.language && /ingg|english/i.test(brief.language) ? 'en' : 'id'
+
+  /** Transcribe one candidate, build its hook, and cache both. */
+  const prepareClip = (clip: ClipCandidate) => {
+    if (!project) return
+    const file = getFile(project.id)
+    if (!file) {
+      setError('File sumber tidak tersedia. Unggah ulang di Import.')
+      return
+    }
+    const pid = project.id
+    setPrepStatus((st) => ({
+      ...st,
+      [clip.id]: { state: 'running', message: 'Menunggu antrean…' },
+    }))
+    prepChain.current = prepChain.current.then(async () => {
+      if (prepCancel.current) {
+        setPrepStatus((st) => {
+          const n = { ...st }
+          delete n[clip.id]
+          return n
+        })
+        return
+      }
+      if (getClipPreps(pid)[clip.id]) return
+      try {
+        const cues = await transcribeFile(
+          file,
+          briefLang,
+          (p) =>
+            setPrepStatus((st) => ({
+              ...st,
+              [clip.id]: { state: 'running', message: p.message },
+            })),
+          { startSec: clip.startSec, maxSec: Math.min(clip.durationSec, 180) },
+        )
+        const hook = pickHookText(cues, clip.durationSec)
+        // Merge into the project's subtitle track (replacing this clip's range)
+        const track = getSubtitleTrack(pid)
+        const kept = (track?.cues ?? []).filter(
+          (c) => c.endSec <= clip.startSec || c.startSec >= clip.endSec,
+        )
+        setSubtitleTrack({
+          projectId: pid,
+          language: briefLang,
+          cues: [...kept, ...cues].sort((a, b) => a.startSec - b.startSec),
+          style: track?.style ?? resolveSubtitleStyle(),
+          createdAt: new Date().toISOString(),
+        })
+        setClipPrep(pid, {
+          clipId: clip.id,
+          cues,
+          hook,
+          preparedAt: new Date().toISOString(),
+        })
+        setPrepStatus((st) => {
+          const n = { ...st }
+          delete n[clip.id]
+          return n
+        })
+      } catch (e) {
+        setPrepStatus((st) => ({
+          ...st,
+          [clip.id]: {
+            state: 'error',
+            message: e instanceof Error ? e.message : 'Gagal menyiapkan klip',
+          },
+        }))
+      }
+    })
+  }
 
   const markers = useMemo(
     () => analysis?.candidates.map((c) => c.startSec) ?? [],
@@ -138,6 +244,10 @@ export function AutoClipPage() {
         },
       )
       setAnalysis(result)
+      setViewingId(null)
+      prepCancel.current = false
+      // Get the best clips ready (subtitle + hook) without being asked
+      result.candidates.slice(0, 3).forEach(prepareClip)
       if (!result.candidates.length) {
         setError(
           'Tidak ditemukan kandidat klip. Coba durasi lain atau video dengan lebih banyak variasi audio.',
@@ -155,25 +265,16 @@ export function AutoClipPage() {
     }
   }
 
-  const handlePreview = (clip: ClipCandidate) => {
-    setPreviewClip(clip)
-    const el = videoRef.current
-    if (el && project?.previewUrl) {
-      el.currentTime = clip.startSec
-      void el.play().catch(() => undefined)
-      // Stop near end
-      const onTime = () => {
-        if (el.currentTime >= clip.endSec - 0.05) {
-          el.pause()
-          el.removeEventListener('timeupdate', onTime)
-        }
-      }
-      el.addEventListener('timeupdate', onTime)
-    }
-  }
-
   const openInEditor = (clip: ClipCandidate) => {
     if (!project?.metadata) return
+    const prep = getClipPreps(project.id)[clip.id]
+    if (prep) {
+      // Use this clip's own hook, placed at its start
+      setOverlays(project.id, [
+        ...getOverlays(project.id).filter((o) => o.kind !== 'hook'),
+        toSourceTime([buildHookOverlay(prep.hook, clip.durationSec)], clip)[0],
+      ])
+    }
     const base = initTimelineFromProject(
       project.id,
       project.metadata.durationSec,
@@ -185,8 +286,9 @@ export function AutoClipPage() {
     navigate('/editor', {
       state: {
         projectId: project.id,
-        autoSubtitle,
-        language: brief?.language && /ingg|english/i.test(brief.language) ? 'en' : 'id',
+        // Already prepared clips keep their subtitles; no need to transcribe again
+        autoSubtitle: autoSubtitle && !prep,
+        language: briefLang,
       },
     })
   }
@@ -200,21 +302,50 @@ export function AutoClipPage() {
     }
     setExportingId(clip.id)
     setError(null)
+    setOpusProgress(null)
     update(project.id, { status: 'processing' })
     try {
-      if (loadState !== 'ready') await load()
-      const blob = await runTrim(file, clip.startSec, clip.durationSec)
-      setProcessedBlob(project.id, blob)
-      const a = document.createElement('a')
-      a.href = URL.createObjectURL(blob)
-      a.download = `${project.title}-clip-${Math.round(clip.startSec)}s.mp4`
-      a.click()
-      URL.revokeObjectURL(a.href)
+      if (autoSubtitle || autoHook) {
+        const { blob } = await exportOpusStyleClip({
+          file,
+          startSec: clip.startSec,
+          endSec: clip.endSec,
+          projectTitle: project.title,
+          autoSubtitle,
+          autoHook,
+          language: 'indonesian',
+          resolution: '720p',
+          prepared: getClipPreps(project.id)[clip.id]
+            ? {
+                cues: getClipPreps(project.id)[clip.id].cues,
+                hook: getClipPreps(project.id)[clip.id].hook,
+              }
+            : undefined,
+          onProgress: (msg) => setOpusProgress(msg),
+        })
+        setProcessedBlob(project.id, blob)
+        const a = document.createElement('a')
+        a.href = URL.createObjectURL(blob)
+        a.download = `${project.title}-clip-${Math.round(clip.startSec)}s-opus.webm`
+        a.click()
+        URL.revokeObjectURL(a.href)
+      } else {
+        if (loadState !== 'ready') await load()
+        const blob = await runTrim(file, clip.startSec, clip.durationSec)
+        setProcessedBlob(project.id, blob)
+        const a = document.createElement('a')
+        a.href = URL.createObjectURL(blob)
+        a.download = `${project.title}-clip-${Math.round(clip.startSec)}s.mp4`
+        a.click()
+        URL.revokeObjectURL(a.href)
+      }
+      update(project.id, { status: 'exported' })
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Gagal memotong klip')
       update(project.id, { status: 'error' })
     } finally {
       setExportingId(null)
+      setOpusProgress(null)
     }
   }
 
@@ -323,13 +454,40 @@ export function AutoClipPage() {
                   return
                 }
                 setError(null)
-                if (loadState !== 'ready') await load()
-                const blob = await runTrim(file, startSec, endSec - startSec)
-                const a = document.createElement('a')
-                a.href = URL.createObjectURL(blob)
-                a.download = `${project.title}-manual-${Math.round(startSec)}s-${Math.round(endSec)}s.mp4`
-                a.click()
-                URL.revokeObjectURL(a.href)
+                setExportingId('__manual__')
+                setOpusProgress(null)
+                try {
+                  if (autoSubtitle || autoHook) {
+                    const { blob } = await exportOpusStyleClip({
+                      file,
+                      startSec,
+                      endSec,
+                      projectTitle: project.title,
+                      autoSubtitle,
+                      autoHook,
+                      language: 'indonesian',
+                      onProgress: (msg) => setOpusProgress(msg),
+                    })
+                    const a = document.createElement('a')
+                    a.href = URL.createObjectURL(blob)
+                    a.download = `${project.title}-manual-${Math.round(startSec)}s-opus.webm`
+                    a.click()
+                    URL.revokeObjectURL(a.href)
+                  } else {
+                    if (loadState !== 'ready') await load()
+                    const blob = await runTrim(file, startSec, endSec - startSec)
+                    const a = document.createElement('a')
+                    a.href = URL.createObjectURL(blob)
+                    a.download = `${project.title}-manual-${Math.round(startSec)}s-${Math.round(endSec)}s.mp4`
+                    a.click()
+                    URL.revokeObjectURL(a.href)
+                  }
+                } catch (e) {
+                  setError(e instanceof Error ? e.message : 'Export manual gagal')
+                } finally {
+                  setExportingId(null)
+                  setOpusProgress(null)
+                }
               }}
             />
           )}
@@ -453,17 +611,45 @@ export function AutoClipPage() {
               </button>
             </label>
 
-            <label className="flex items-center justify-between gap-3 py-1">
-              <span className="text-sm text-cs-text">
-                Buat subtitle &amp; hook otomatis saat dibuka di Editor
-              </span>
-              <input
-                type="checkbox"
-                checked={autoSubtitle}
-                onChange={(e) => setAutoSubtitle(e.target.checked)}
-                className="accent-cs-gold h-4 w-4"
-              />
-            </label>
+            <div className="rounded-xl border border-cs-gold/25 bg-cs-gold/5 px-3 py-2.5 space-y-2">
+              <p className="text-xs font-medium text-cs-gold">
+                Mode Opus-style (Fase A)
+              </p>
+              <label className="flex items-center justify-between gap-3 py-0.5">
+                <span className="text-sm text-cs-text">
+                  Auto subtitle saat export klip
+                </span>
+                <input
+                  type="checkbox"
+                  checked={autoSubtitle}
+                  onChange={(e) => setAutoSubtitle(e.target.checked)}
+                  className="accent-cs-gold h-4 w-4"
+                />
+              </label>
+              <label className="flex items-center justify-between gap-3 py-0.5">
+                <span className="text-sm text-cs-text">
+                  Auto hook teks di awal klip
+                </span>
+                <input
+                  type="checkbox"
+                  checked={autoHook}
+                  onChange={(e) => setAutoHook(e.target.checked)}
+                  className="accent-cs-gold h-4 w-4"
+                />
+              </label>
+              <p className="text-[11px] text-cs-text-muted leading-relaxed">
+                Jika aktif, tombol Export pada kandidat akan transkrip cuplikan
+                (Whisper), tempel subtitle + hook, lalu render 9:16 — mirip alur
+                Opus, tetap di browser.
+              </p>
+            </div>
+
+            {opusProgress && (
+              <div className="flex items-center gap-2 text-xs text-cs-gold">
+                <Loader2 className="h-3.5 w-3.5 animate-spin shrink-0" />
+                <span>{opusProgress}</span>
+              </div>
+            )}
 
             <div className="flex flex-wrap gap-2">
               <Button
@@ -607,7 +793,9 @@ export function AutoClipPage() {
               runTrim={runTrim}
               loadFfmpeg={load}
               ffmpegReady={loadState === 'ready'}
-              disabled={analyzing}
+              disabled={analyzing || !!exportingId}
+              autoSubtitle={autoSubtitle}
+              autoHook={autoHook}
             />
           )}
 
@@ -617,19 +805,53 @@ export function AutoClipPage() {
                 Kandidat klip
               </h3>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                {analysis.candidates.map((c) => (
-                  <ClipCandidateCard
-                    key={c.id}
-                    clip={c}
-                    busy={exportingId === c.id}
-                    onPreview={() => {
-                      setEnhanceRange({ start: c.startSec, end: c.endSec })
-                      handlePreview(c)
-                    }}
-                    onExport={() => handleExport(c)}
-                    onOpenEditor={() => openInEditor(c)}
-                  />
-                ))}
+                {analysis.candidates.map((c) => {
+                  const prep = preps[c.id]
+                  const st = prepStatus[c.id]
+                  const viewing = viewingId === c.id
+                  const track = project ? getSubtitleTrack(project.id) : undefined
+                  return (
+                    <div key={c.id} className={viewing ? 'sm:col-span-2' : ''}>
+                      <ClipCandidateCard
+                        clip={c}
+                        busy={exportingId === c.id}
+                        prep={
+                          prep
+                            ? { state: 'done' }
+                            : st
+                              ? { state: st.state, message: st.message }
+                              : { state: 'idle' }
+                        }
+                        viewing={viewing}
+                        preview={
+                          project?.previewUrl ? (
+                            <ClipPreview
+                              src={project.previewUrl}
+                              clip={c}
+                              cues={prep?.cues ?? []}
+                              style={track?.style ?? resolveSubtitleStyle()}
+                              overlays={
+                                prep
+                                  ? toSourceTime(
+                                      buildOpusOverlays(prep.hook, c.durationSec),
+                                      c,
+                                    )
+                                  : []
+                              }
+                            />
+                          ) : undefined
+                        }
+                        onView={() => {
+                          setViewingId(viewing ? null : c.id)
+                          if (!viewing) setEnhanceRange({ start: c.startSec, end: c.endSec })
+                        }}
+                        onPrepare={() => prepareClip(c)}
+                        onExport={() => handleExport(c)}
+                        onOpenEditor={() => openInEditor(c)}
+                      />
+                    </div>
+                  )
+                })}
               </div>
             </section>
           )}

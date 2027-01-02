@@ -188,7 +188,11 @@ export function updateFx(state: TimelineState, patch: Partial<VideoFx>): Timelin
 }
 
 export function fxToCssFilter(fx: VideoFx): string {
-  return `brightness(${fx.brightness}%) contrast(${fx.contrast}%) saturate(${fx.saturation}%)`
+  let f = `brightness(${fx.brightness}%) contrast(${fx.contrast}%) saturate(${fx.saturation}%)`
+  if (fx.backgroundMode === 'blur') {
+    f += ` blur(${fx.blurPx ?? 12}px)`
+  }
+  return f
 }
 
 /**

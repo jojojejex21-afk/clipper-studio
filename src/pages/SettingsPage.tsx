@@ -149,9 +149,9 @@ export function SettingsPage() {
           </select>
         </label>
 
-        <div className="grid grid-cols-2 gap-2">
-          <label className="text-xs text-cs-text-muted">
-            Preset subtitle
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <label className="text-xs text-cs-text-muted block">
+            Preset subtitle (CapCut-like)
             <select
               className="mt-1 w-full rounded-xl bg-cs-bg border border-cs-border px-2 py-2 text-sm text-cs-text"
               value={brand.subtitlePresetId}
@@ -163,8 +163,12 @@ export function SettingsPage() {
                 </option>
               ))}
             </select>
+            <span className="mt-1 block text-[11px] text-cs-text-muted/80">
+              {SUBTITLE_PRESETS.find((x) => x.id === brand.subtitlePresetId)?.hint ??
+                'Dipakai saat export Opus-style'}
+            </span>
           </label>
-          <label className="text-xs text-cs-text-muted">
+          <label className="text-xs text-cs-text-muted block">
             Preset hook
             <select
               className="mt-1 w-full rounded-xl bg-cs-bg border border-cs-border px-2 py-2 text-sm text-cs-text"
@@ -177,6 +181,10 @@ export function SettingsPage() {
                 </option>
               ))}
             </select>
+            <span className="mt-1 block text-[11px] text-cs-text-muted/80">
+              {HOOK_PRESETS.find((x) => x.id === brand.hookPresetId)?.hint ??
+                'Tampilan teks hook di awal klip'}
+            </span>
           </label>
         </div>
 

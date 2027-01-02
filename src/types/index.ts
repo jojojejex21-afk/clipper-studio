@@ -134,12 +134,21 @@ export type SubtitleStyle = {
   wordsPerChunk?: number
 }
 
+export type OverlayAnimation =
+  | 'none'
+  | 'pop'
+  | 'bounce'
+  | 'fade'
+  | 'pulse'
+  | 'slide-up'
+
 export type OverlayKind =
   | 'title'
   | 'hook'
   | 'watermark'
   | 'sticker'
   | 'frame'
+  | 'graphic'
 
 export type OverlayItem = {
   id: string
@@ -164,6 +173,10 @@ export type OverlayItem = {
   /** Optional logo / watermark image (object URL) */
   imageUrl?: string
   imageSize?: number
+  /** Entrance / loop animation for stickers & graphics */
+  animation?: OverlayAnimation
+  /** Emoji / sticker treat text as large emoji glyph */
+  isEmoji?: boolean
 }
 
 export type SubtitleTrack = {
@@ -218,6 +231,8 @@ export type TimelineTrack = {
   height: number
 }
 
+export type BackgroundMode = 'original' | 'blur' | 'dim' | 'solid' | 'vignette'
+
 export type VideoFx = {
   brightness: number
   contrast: number
@@ -226,6 +241,10 @@ export type VideoFx = {
   speed: number
   rotation: number
   scale: number
+  /** Background look applied at export + preview */
+  backgroundMode?: BackgroundMode
+  backgroundColor?: string
+  blurPx?: number
 }
 
 export type TimelineState = {
@@ -245,6 +264,9 @@ export const DEFAULT_VIDEO_FX: VideoFx = {
   speed: 1,
   rotation: 0,
   scale: 1,
+  backgroundMode: 'original',
+  backgroundColor: '#0B0B12',
+  blurPx: 12,
 }
 
 /** Manual enhance: music + media overlay on a time range */
@@ -279,4 +301,13 @@ export type ProPolishOptions = {
   duckMusic: boolean
   /** Soft fade video in/out at clip edges */
   videoEdgeFade: boolean
+}
+
+
+/** Subtitles + hook prepared ahead of time for one Auto Clip candidate. */
+export type ClipPrep = {
+  clipId: string
+  cues: SubtitleCue[]
+  hook: string
+  preparedAt: string
 }

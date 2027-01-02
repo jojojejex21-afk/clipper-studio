@@ -13,6 +13,7 @@ import type {
 } from '@/types'
 import { DEFAULT_SUBTITLE_STYLE, DEFAULT_VIDEO_FX } from '@/types'
 import { findActiveCue, layoutWords } from '@/services/subtitleLayout'
+import { animTransform } from '@/services/overlays'
 
 export type ExportSettings = {
   width: number
@@ -324,27 +325,34 @@ function drawOverlays(
     if (t < o.startSec) continue
     if (o.endSec !== null && t >= o.endSec) continue
 
-    const size = o.fontSize * scale * o.scale
-    const family = o.fontFamily ?? 'Inter, system-ui, sans-serif'
-    const text = o.uppercase ? o.text.toUpperCase() : o.text
+    const localT = t - o.startSec
+    const dur =
+      o.endSec !== null ? Math.max(0.2, o.endSec - o.startSec) : 4
+    const anim = animTransform(o.animation, localT, dur)
+
+    const size = o.fontSize * scale * o.scale * anim.scale * (o.isEmoji ? 1.35 : 1)
+    const family = o.isEmoji
+      ? 'Apple Color Emoji, Segoe UI Emoji, Noto Color Emoji, sans-serif'
+      : (o.fontFamily ?? 'Inter, system-ui, sans-serif')
+    const text = o.uppercase && !o.isEmoji ? o.text.toUpperCase() : o.text
 
     ctx.save()
-    ctx.globalAlpha = o.opacity
+    ctx.globalAlpha = o.opacity * anim.opacity
     ctx.font = `${o.fontWeight ?? (o.kind === 'title' ? 700 : 600)} ${size}px ${family}`
     ctx.textAlign = 'center'
     ctx.textBaseline = 'middle'
     ctx.lineJoin = 'round'
 
-    const lines = wrapText(ctx, text, cw * 0.8)
+    const lines = wrapText(ctx, text, cw * 0.85)
     const lineH = size * 1.2
     const blockH = lines.length * lineH
-    const maxLine = Math.max(...lines.map((l) => ctx.measureText(l).width))
+    const maxLine = Math.max(1, ...lines.map((l) => ctx.measureText(l).width))
     const x = (o.x / 100) * cw
-    const yc = (o.y / 100) * ch
+    const yc = (o.y / 100) * ch + anim.dy * scale
 
     if (o.background) {
-      const px = size * 0.5
-      const py = size * 0.2
+      const px = size * 0.55
+      const py = size * 0.28
       ctx.fillStyle = o.background
       rrect(
         ctx,
@@ -352,19 +360,23 @@ function drawOverlays(
         yc - blockH / 2 - py,
         maxLine + px * 2,
         blockH + py * 2,
-        size * 0.3,
+        size * 0.35,
       )
     }
 
     lines.forEach((l, i) => {
       const y = yc - blockH / 2 + i * lineH + lineH / 2
-      if (o.outlineWidth && o.outlineWidth > 0) {
+      if (o.outlineWidth && o.outlineWidth > 0 && !o.isEmoji) {
         ctx.lineWidth = o.outlineWidth * scale * 2
         ctx.strokeStyle = o.outlineColor ?? '#000'
         ctx.strokeText(l, x, y)
-      } else if (!o.background) {
+      } else if (!o.background && !o.isEmoji) {
         ctx.shadowColor = 'rgba(0,0,0,0.8)'
-        ctx.shadowBlur = 3
+        ctx.shadowBlur = 4
+      }
+      if (o.isEmoji) {
+        ctx.shadowColor = 'rgba(0,0,0,0.35)'
+        ctx.shadowBlur = 8
       }
       ctx.fillStyle = o.color
       ctx.fillText(l, x, y)
@@ -558,14 +570,57 @@ export async function exportComposition(options: {
     const total = plan.totalSec
 
     const drawFrame = (t: number, showVideo: boolean) => {
-      ctx.fillStyle = '#000'
+      const bgMode = fx.backgroundMode || 'original'
+      const bgColor = fx.backgroundColor || '#0B0B12'
+      ctx.fillStyle = bgMode === 'solid' ? bgColor : '#000'
       ctx.fillRect(0, 0, canvas.width, canvas.height)
       if (showVideo) {
         ctx.save()
         if (supportsFilter) {
-          ctx.filter = `brightness(${fx.brightness}%) contrast(${fx.contrast}%) saturate(${fx.saturation}%)`
+          let filter = `brightness(${fx.brightness}%) contrast(${fx.contrast}%) saturate(${fx.saturation}%)`
+          if (bgMode === 'blur') {
+            filter += ` blur(${fx.blurPx ?? 12}px)`
+          }
+          ctx.filter = filter
         }
-        coverDraw(ctx, video, canvas.width, canvas.height)
+        if (bgMode === 'dim') {
+          coverDraw(ctx, video, canvas.width, canvas.height)
+          ctx.fillStyle = 'rgba(0,0,0,0.45)'
+          ctx.fillRect(0, 0, canvas.width, canvas.height)
+        } else if (bgMode === 'vignette') {
+          coverDraw(ctx, video, canvas.width, canvas.height)
+          const g = ctx.createRadialGradient(
+            canvas.width / 2,
+            canvas.height / 2,
+            canvas.height * 0.2,
+            canvas.width / 2,
+            canvas.height / 2,
+            canvas.height * 0.75,
+          )
+          g.addColorStop(0, 'rgba(0,0,0,0)')
+          g.addColorStop(1, 'rgba(0,0,0,0.65)')
+          ctx.fillStyle = g
+          ctx.fillRect(0, 0, canvas.width, canvas.height)
+        } else if (bgMode === 'solid') {
+          // video slightly inset over solid color
+          const inset = 0.06
+          const iw = canvas.width * (1 - inset * 2)
+          const ih = canvas.height * (1 - inset * 2)
+          const vw = video.videoWidth || iw
+          const vh = video.videoHeight || ih
+          const sc = Math.min(iw / vw, ih / vh)
+          const dw = vw * sc
+          const dh = vh * sc
+          ctx.drawImage(
+            video,
+            (canvas.width - dw) / 2,
+            (canvas.height - dh) / 2,
+            dw,
+            dh,
+          )
+        } else {
+          coverDraw(ctx, video, canvas.width, canvas.height)
+        }
         ctx.restore()
       }
       drawOverlays(ctx, plan.overlays, t, canvas.width, canvas.height)

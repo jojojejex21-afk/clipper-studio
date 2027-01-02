@@ -30,6 +30,10 @@ import {
   createHook,
   suggestHooks,
   suggestOverlays,
+  STICKER_PACK,
+  GRAPHIC_TEMPLATES,
+  SUBTITLE_COLOR_CHIPS,
+  ANIMATION_OPTIONS,
 } from '@/services/overlays'
 import { FONT_OPTIONS, HOOK_PRESETS, SUBTITLE_PRESETS, WATERMARK_PRESETS } from '@/lib/styles'
 import { saveBrand } from '@/services/brandStore'
@@ -68,6 +72,7 @@ export function EditorPage() {
     updateOverlay,
     removeOverlay,
     setProjectFx,
+    getProjectFx,
     setTimelineState,
     getTimelineState,
   } = useProjects()
@@ -434,7 +439,7 @@ export function EditorPage() {
               }}
             />
             <div className="absolute inset-0 pointer-events-none">
-              <div className="pointer-events-auto absolute inset-0">
+              <div className="absolute inset-0">
                 <SafeZoneOverlay visible={showSafeZone} />
                 <OverlayLayer
                   items={overlays}
@@ -783,6 +788,26 @@ export function EditorPage() {
                   className="mt-1 h-8 w-full rounded border border-cs-border bg-cs-bg"
                 />
               </label>
+              <div className="col-span-2">
+                <p className="text-xs text-cs-text-muted mb-1.5">Chip warna cepat</p>
+                <div className="flex flex-wrap gap-1.5">
+                  {SUBTITLE_COLOR_CHIPS.map((c) => (
+                    <button
+                      key={c.label}
+                      type="button"
+                      title={c.label}
+                      onClick={() =>
+                        updateSubtitleStyle(effectiveId, {
+                          color: c.color,
+                          highlightColor: c.highlight,
+                        })
+                      }
+                      className="h-7 w-7 rounded-full border-2 border-cs-border hover:border-cs-gold"
+                      style={{ background: c.color }}
+                    />
+                  ))}
+                </div>
+              </div>
               <label className="text-xs text-cs-text-muted">
                 Posisi
                 <select
@@ -1163,6 +1188,149 @@ export function EditorPage() {
             </>
           )
         })()}
+
+      {/* Creative FX: sticker, background, graphics */}
+      <Card padding="md" className="space-y-4">
+        <h3 className="text-sm font-semibold text-cs-text flex items-center gap-2">
+          <Sparkles className="h-4 w-4 text-cs-gold" />
+          Creative FX (stiker · latar · grafik)
+        </h3>
+        <p className="text-[11px] text-cs-text-muted leading-relaxed">
+          Semua efek ini ikut terbakar ke hasil export (9:16). Geser posisi di
+          preview; pilih animasi di item terpilih.
+        </p>
+
+        <div>
+          <p className="text-xs font-medium text-cs-text mb-1.5">Stiker popup</p>
+          <div className="flex flex-wrap gap-1.5">
+            {STICKER_PACK.map((s) => (
+              <button
+                key={s.emoji}
+                type="button"
+                title={s.label}
+                disabled={!effectiveId}
+                onClick={() => {
+                  if (!effectiveId) return
+                  const item = createOverlay('sticker', s.emoji, {
+                    startSec: currentTime,
+                    endSec: currentTime + 2.8,
+                    x: 78 + Math.random() * 10,
+                    y: 18 + Math.random() * 12,
+                    animation: 'pop',
+                    isEmoji: true,
+                    fontSize: 52,
+                  })
+                  addOverlay(effectiveId, item)
+                  setSelectedOverlay(item.id)
+                }}
+                className="h-10 w-10 rounded-xl border border-cs-border bg-cs-bg text-xl hover:border-cs-gold/50"
+              >
+                {s.emoji}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div>
+          <p className="text-xs font-medium text-cs-text mb-1.5">Grafik animasi</p>
+          <div className="flex flex-wrap gap-1.5">
+            {GRAPHIC_TEMPLATES.map((g) => (
+              <button
+                key={g.id}
+                type="button"
+                disabled={!effectiveId}
+                onClick={() => {
+                  if (!effectiveId) return
+                  const item = createOverlay('graphic', g.text, {
+                    ...g.partial,
+                    startSec: currentTime,
+                    endSec: currentTime + 3.5,
+                    kind: 'graphic',
+                  })
+                  addOverlay(effectiveId, item)
+                  setSelectedOverlay(item.id)
+                }}
+                className="px-2.5 py-1.5 rounded-lg text-xs border border-cs-border text-cs-text-muted hover:text-cs-text hover:border-cs-gold/40"
+              >
+                {g.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div>
+          <p className="text-xs font-medium text-cs-text mb-1.5">Ganti latar (preview + export)</p>
+          <div className="flex flex-wrap gap-1.5">
+            {(
+              [
+                ['original', 'Asli'],
+                ['blur', 'Blur'],
+                ['dim', 'Gelap'],
+                ['vignette', 'Vignette'],
+                ['solid', 'Solid'],
+              ] as const
+            ).map(([mode, label]) => {
+              const fx = effectiveId ? getProjectFx(effectiveId) : null
+              const active = (timeline?.fx.backgroundMode || fx?.backgroundMode || 'original') === mode
+              return (
+                <button
+                  key={mode}
+                  type="button"
+                  disabled={!timeline}
+                  onClick={() => {
+                    if (!timeline || !effectiveId) return
+                    const next = updateFx(timeline, {
+                      backgroundMode: mode,
+                      backgroundColor: mode === 'solid' ? '#1a1030' : '#0B0B12',
+                      blurPx: 14,
+                    })
+                    setTimeline(next)
+                    setProjectFx(effectiveId, next.fx)
+                    if (videoRef.current) {
+                      videoRef.current.style.filter = fxToCssFilter(next.fx)
+                    }
+                  }}
+                  className={[
+                    'px-2.5 py-1.5 rounded-lg text-xs border transition-colors',
+                    active
+                      ? 'bg-cs-gold/15 border-cs-gold/40 text-cs-gold'
+                      : 'border-cs-border text-cs-text-muted hover:text-cs-text',
+                  ].join(' ')}
+                >
+                  {label}
+                </button>
+              )
+            })}
+          </div>
+          <p className="text-[11px] text-cs-text-muted mt-1">
+            Blur/dim/vignette diterapkan ke seluruh frame. Solid memberi frame warna di belakang video.
+          </p>
+        </div>
+
+        {selectedOverlay && (
+          <label className="text-xs text-cs-text-muted block">
+            Animasi item terpilih
+            <select
+              className="mt-1 w-full rounded-lg bg-cs-bg border border-cs-border px-2 py-1.5 text-sm text-cs-text"
+              value={
+                overlays.find((o) => o.id === selectedOverlay)?.animation ?? 'none'
+              }
+              onChange={(e) =>
+                updateOverlay(effectiveId, selectedOverlay, {
+                  animation: e.target.value as import('@/types').OverlayAnimation,
+                })
+              }
+            >
+              {ANIMATION_OPTIONS.map((a) => (
+                <option key={a.id} value={a.id}>
+                  {a.label}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
+      </Card>
+
       </Card>
     </div>
   )

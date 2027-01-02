@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { Loader2, Package, Image as ImageIcon } from 'lucide-react'
+import { Download, Image, Loader2, Sparkles } from 'lucide-react'
 import { Card } from '@/components/ui/Card'
 import { Button } from '@/components/ui/Button'
 import { Badge } from '@/components/ui/Badge'
@@ -7,6 +7,7 @@ import type { ClipCandidate } from '@/types'
 import { runQueue, getQueue, subscribeQueue } from '@/services/exportQueue'
 import { captureThumbnail } from '@/services/thumbnail'
 import { loadBrand } from '@/services/brandStore'
+import { exportOpusStyleClip } from '@/services/opusStyleClip'
 import { useSyncExternalStore } from 'react'
 import { formatDuration } from '@/services/ffmpeg'
 
@@ -18,6 +19,8 @@ interface BatchPipelinePanelProps {
   loadFfmpeg: () => Promise<unknown>
   ffmpegReady: boolean
   disabled?: boolean
+  autoSubtitle?: boolean
+  autoHook?: boolean
 }
 
 export function BatchPipelinePanel({
@@ -28,30 +31,58 @@ export function BatchPipelinePanel({
   loadFfmpeg,
   ffmpegReady,
   disabled,
+  autoSubtitle = true,
+  autoHook = true,
 }: BatchPipelinePanelProps) {
   const queue = useSyncExternalStore(subscribeQueue, getQueue, getQueue)
   const [busy, setBusy] = useState(false)
   const [msg, setMsg] = useState<string | null>(null)
+  const [detail, setDetail] = useState<string | null>(null)
+
+  const opusMode = autoSubtitle || autoHook
 
   const runBatchClips = async () => {
     if (!file || !candidates.length) return
     setBusy(true)
     setMsg(null)
+    setDetail(null)
     try {
-      if (!ffmpegReady) await loadFfmpeg()
+      if (!opusMode && !ffmpegReady) await loadFfmpeg()
       const brand = loadBrand()
       await runQueue(
         candidates.map((c) => ({
           id: c.id,
           label: `${formatDuration(c.startSec)}–${formatDuration(c.endSec)} · ${c.label}`,
           run: async () => {
-            const blob = await runTrim(file, c.startSec, c.durationSec)
+            setDetail(
+              opusMode
+                ? `Opus-style: ${formatDuration(c.startSec)}–${formatDuration(c.endSec)}`
+                : `Potong: ${formatDuration(c.startSec)}`,
+            )
+            let blob: Blob
+            if (opusMode) {
+              const result = await exportOpusStyleClip({
+                file,
+                startSec: c.startSec,
+                endSec: c.endSec,
+                projectTitle,
+                autoSubtitle,
+                autoHook,
+                language: 'indonesian',
+                resolution: '720p',
+                onProgress: (m) => setDetail(m),
+              })
+              blob = result.blob
+            } else {
+              blob = await runTrim(file, c.startSec, c.durationSec)
+            }
             const a = document.createElement('a')
             a.href = URL.createObjectURL(blob)
             const tag = brand.channelName
               ? `-${brand.channelName.replace(/\s+/g, '').slice(0, 12)}`
               : ''
-            a.download = `${projectTitle}${tag}-${Math.round(c.startSec)}s.mp4`
+            const ext = opusMode ? 'webm' : 'mp4'
+            a.download = `${projectTitle}${tag}-${Math.round(c.startSec)}s.${ext}`
             a.click()
             URL.revokeObjectURL(a.href)
             await new Promise((r) => setTimeout(r, 450))
@@ -60,12 +91,15 @@ export function BatchPipelinePanel({
         })),
       )
       setMsg(
-        `Selesai: ${candidates.length} klip diunduh. Lanjut Editor untuk subtitle/hook brand, atau buat thumbnail di bawah.`,
+        opusMode
+          ? `Selesai: ${candidates.length} klip Opus-style (subtitle/hook) diunduh sebagai WebM 9:16.`
+          : `Selesai: ${candidates.length} klip diunduh (tanpa burn-in teks).`,
       )
     } catch (e) {
       setMsg(e instanceof Error ? e.message : 'Batch gagal')
     } finally {
       setBusy(false)
+      setDetail(null)
     }
   }
 
@@ -79,8 +113,10 @@ export function BatchPipelinePanel({
           id: `thumb_${c.id}`,
           label: `Thumb @ ${formatDuration(c.startSec + c.durationSec * 0.35)}`,
           run: async () => {
-            const t = c.startSec + c.durationSec * 0.35
-            const blob = await captureThumbnail(file, t)
+            const blob = await captureThumbnail(
+              file,
+              c.startSec + c.durationSec * 0.35,
+            )
             const a = document.createElement('a')
             a.href = URL.createObjectURL(blob)
             a.download = `${projectTitle}-thumb-${Math.round(c.startSec)}s.jpg`
@@ -91,7 +127,7 @@ export function BatchPipelinePanel({
           },
         })),
       )
-      setMsg('Thumbnail JPEG untuk tiap kandidat sudah diunduh.')
+      setMsg(`Thumbnail ${candidates.length} kandidat diunduh.`)
     } catch (e) {
       setMsg(e instanceof Error ? e.message : 'Thumbnail gagal')
     } finally {
@@ -99,71 +135,67 @@ export function BatchPipelinePanel({
     }
   }
 
+  const active = queue.items.filter((i) => i.status === 'running').length
+  const done = queue.items.filter((i) => i.status === 'done').length
+
   return (
-    <Card padding="md" className="space-y-3 border-cs-gold/30">
-      <div className="flex items-start gap-2">
-        <Package className="h-4 w-4 text-cs-gold shrink-0 mt-0.5" />
+    <Card padding="md" className="space-y-3 border-cs-gold/20">
+      <div className="flex items-center justify-between gap-2">
         <div>
-          <h3 className="text-sm font-semibold text-cs-text">
-            Batch: 1 video → banyak klip siap unggah
+          <h3 className="text-sm font-semibold text-cs-text flex items-center gap-1.5">
+            <Sparkles className="h-4 w-4 text-cs-gold" />
+            Batch pipeline
           </h3>
-          <p className="text-[11px] text-cs-text-muted mt-0.5 leading-relaxed">
-            Potong semua kandidat berurutan (antrian), unduh otomatis. Nama file
-            menyertakan channel dari Brand Kit bila diisi.
+          <p className="text-[11px] text-cs-text-muted mt-0.5">
+            {opusMode
+              ? 'Mode Opus-style: tiap klip → Whisper → subtitle + hook → export 9:16'
+              : 'Potong mentah saja (centang auto subtitle/hook di atas untuk Opus-style)'}
           </p>
         </div>
+        {busy && (
+          <Badge variant="gold">
+            {done}/{candidates.length}
+          </Badge>
+        )}
       </div>
 
       <div className="flex flex-wrap gap-2">
         <Button
           variant="primary"
           size="sm"
-          disabled={disabled || busy || !file || candidates.length === 0}
+          disabled={disabled || busy || !file || !candidates.length}
           leftIcon={
             busy ? (
               <Loader2 className="h-3.5 w-3.5 animate-spin" />
             ) : (
-              <Package className="h-3.5 w-3.5" />
+              <Download className="h-3.5 w-3.5" />
             )
           }
-          onClick={runBatchClips}
+          onClick={() => void runBatchClips()}
         >
-          Potong semua ({candidates.length})
+          {opusMode
+            ? `Batch Opus-style (${candidates.length})`
+            : `Batch potong (${candidates.length})`}
         </Button>
         <Button
-          variant="outline"
+          variant="secondary"
           size="sm"
-          disabled={disabled || busy || !file || candidates.length === 0}
-          leftIcon={<ImageIcon className="h-3.5 w-3.5" />}
-          onClick={runThumbnails}
+          disabled={disabled || busy || !file || !candidates.length}
+          leftIcon={<Image className="h-3.5 w-3.5" />}
+          onClick={() => void runThumbnails()}
         >
-          Thumbnail semua
+          Batch thumbnail
         </Button>
       </div>
 
-      {queue.length > 0 && (
-        <ul className="max-h-36 overflow-auto space-y-1 text-[11px]">
-          {queue.map((q) => (
-            <li key={q.id} className="flex items-center gap-2">
-              <Badge
-                variant={
-                  q.status === 'done'
-                    ? 'success'
-                    : q.status === 'error'
-                      ? 'warning'
-                      : q.status === 'running'
-                        ? 'gold'
-                        : 'muted'
-                }
-              >
-                {q.status}
-              </Badge>
-              <span className="text-cs-text-muted truncate">{q.label}</span>
-            </li>
-          ))}
-        </ul>
+      {(detail || msg) && (
+        <p className="text-xs text-cs-text-muted leading-relaxed">
+          {detail ?? msg}
+        </p>
       )}
-      {msg && <p className="text-xs text-cs-text-muted">{msg}</p>}
+      {busy && active > 0 && (
+        <p className="text-[11px] text-cs-gold">Antrian aktif… biarkan tab terbuka.</p>
+      )}
     </Card>
   )
 }

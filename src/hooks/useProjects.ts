@@ -27,6 +27,9 @@ import {
   getProjectFx,
   setTimelineState,
   getTimelineState,
+  getClipPreps,
+  setClipPrep,
+  getVersion,
 } from '@/store/projectStore'
 import type {
   AnalysisResult,
@@ -43,6 +46,8 @@ import { DEFAULT_SUBTITLE_STYLE } from '@/types'
 export function useProjects() {
   const projects = useSyncExternalStore(subscribe, getProjects, getProjects)
   useSyncExternalStore(subscribe, getAllAnalyses, getAllAnalyses)
+  // Re-render on ANY store change (overlays, subtitles, fx, prepared clips…)
+  useSyncExternalStore(subscribe, getVersion, getVersion)
 
   return {
     projects,
@@ -75,6 +80,8 @@ export function useProjects() {
     getProjectFx,
     setTimelineState,
     getTimelineState,
+    getClipPreps,
+    setClipPrep,
     DEFAULT_SUBTITLE_STYLE,
   }
 }

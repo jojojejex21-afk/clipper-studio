@@ -135,8 +135,8 @@ export function BatchPipelinePanel({
     }
   }
 
-  const active = queue.items.filter((i) => i.status === 'running').length
-  const done = queue.items.filter((i) => i.status === 'done').length
+  const active = queue.filter((i) => i.status === 'running').length
+  const done = queue.filter((i) => i.status === 'done').length
 
   return (
     <Card padding="md" className="space-y-3 border-cs-gold/20">

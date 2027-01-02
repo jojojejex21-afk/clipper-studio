@@ -14,6 +14,7 @@ import type {
 import { DEFAULT_SUBTITLE_STYLE, DEFAULT_VIDEO_FX } from '@/types'
 import { findActiveCue, layoutWords } from '@/services/subtitleLayout'
 import { animTransform } from '@/services/overlays'
+import { drawKinetic, drawIntro, drawWipeLine, zoomAt, INTRO_SEC, WIPE_END_SEC, type KineticRender } from '@/services/kineticStyle'
 
 export type ExportSettings = {
   width: number
@@ -453,6 +454,8 @@ export async function exportComposition(options: {
   fx?: VideoFx
   /** Editor timeline; when given, cuts/trims/moves are rendered */
   timeline?: TimelineState | null
+  /** "Gaya Kinetik" look; omit for the plain export */
+  kinetic?: KineticRender
   signal?: AbortSignal
   onProgress?: (p: ExportProgress) => void
 }): Promise<Blob> {
@@ -464,6 +467,7 @@ export async function exportComposition(options: {
     overlays = [],
     fx = DEFAULT_VIDEO_FX,
     timeline = null,
+    kinetic,
     signal,
     onProgress,
   } = options
@@ -569,13 +573,19 @@ export async function exportComposition(options: {
     const speed = Math.max(0.25, fx.speed)
     const total = plan.totalSec
 
-    const drawFrame = (t: number, showVideo: boolean) => {
+    const drawStyled = (t: number, showVideo: boolean) => {
       const bgMode = fx.backgroundMode || 'original'
       const bgColor = fx.backgroundColor || '#0B0B12'
       ctx.fillStyle = bgMode === 'solid' ? bgColor : '#000'
       ctx.fillRect(0, 0, canvas.width, canvas.height)
       if (showVideo) {
         ctx.save()
+        if (kinetic) {
+          const z = zoomAt(plan.cues, t)
+          ctx.translate(canvas.width / 2, canvas.height * 0.4)
+          ctx.scale(z, z)
+          ctx.translate(-canvas.width / 2, -canvas.height * 0.4)
+        }
         if (supportsFilter) {
           let filter = `brightness(${fx.brightness}%) contrast(${fx.contrast}%) saturate(${fx.saturation}%)`
           if (bgMode === 'blur') {
@@ -624,7 +634,32 @@ export async function exportComposition(options: {
         ctx.restore()
       }
       drawOverlays(ctx, plan.overlays, t, canvas.width, canvas.height)
+      if (kinetic) drawKinetic(ctx, kinetic, t, total, canvas.width, canvas.height)
+      // Subtitles are hidden behind the end CTA card
+      if (kinetic?.cta && total > 4 && total - t <= 2.5) return
       drawSubtitles(ctx, plan.cues, style, t, canvas.width, canvas.height)
+    }
+
+    const drawFrame = (t: number, showVideo: boolean) => {
+      drawStyled(t, showVideo)
+      if (!kinetic) return
+      const { width: cw, height: ch } = canvas
+      // Short clips skip the wipe so it never collides with the end card
+      if (kinetic.beforeAfter && showVideo && total > 8 && t < WIPE_END_SEC) {
+        const from = kinetic.intro ? INTRO_SEC : 0
+        if (t >= from) {
+          // Line moves left to right, revealing the edited look behind it
+          const lineX = cw * Math.min(1, Math.max(0, (t - from - 0.6) / (WIPE_END_SEC - from - 0.6)))
+          ctx.save()
+          ctx.beginPath()
+          ctx.rect(lineX, 0, cw - lineX, ch)
+          ctx.clip()
+          coverDraw(ctx, video, cw, ch)
+          ctx.restore()
+          drawWipeLine(ctx, lineX, cw, ch)
+        }
+      }
+      if (kinetic.intro) drawIntro(ctx, kinetic.intro, t, cw, ch)
     }
 
     const report = (t: number) => {

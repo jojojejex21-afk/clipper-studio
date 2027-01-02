@@ -1,35 +1,24 @@
 import { useCallback, useRef, useState } from 'react'
 import {
-  Cpu,
   Loader2,
   CheckCircle2,
   AlertTriangle,
   Film,
-  Upload,
-  Link2,
 } from 'lucide-react'
 import { VideoUploader } from '@/components/import/VideoUploader'
 import { VideoMetaPanel } from '@/components/import/VideoMetaPanel'
 import { ProjectCard } from '@/components/import/ProjectCard'
 import { TrimPanel } from '@/components/import/TrimPanel'
-import { YouTubeLinkInput } from '@/components/import/YouTubeLinkInput'
-import { YouTubeEmbed } from '@/components/import/YouTubeEmbed'
 import { Card } from '@/components/ui/Card'
-import { Button } from '@/components/ui/Button'
-import { Badge } from '@/components/ui/Badge'
 import { useFFmpeg } from '@/hooks/useFFmpeg'
 import { useProjects } from '@/hooks/useProjects'
-import type { YouTubeInfo } from '@/types'
 import { ACCEPTED_VIDEO_EXT } from '@/lib/constants'
 
-type Tab = 'upload' | 'youtube'
 
 export function ImportPage() {
   const {
     loadState,
-    loadError,
     progress,
-    logs,
     load,
     buildMetadata,
     runTrim,
@@ -39,7 +28,6 @@ export function ImportPage() {
   const {
     projects,
     createFromFile,
-    createFromYouTube,
     attachLocalFile,
     remove,
     getFile,
@@ -47,12 +35,10 @@ export function ImportPage() {
     update,
   } = useProjects()
 
-  const [tab, setTab] = useState<Tab>('upload')
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [busyUpload, setBusyUpload] = useState(false)
   const [busyTrim, setBusyTrim] = useState(false)
   const [statusMsg, setStatusMsg] = useState<string | null>(null)
-  const [showLogs, setShowLogs] = useState(false)
   const attachInputRef = useRef<HTMLInputElement>(null)
   const attachTargetId = useRef<string | null>(null)
 
@@ -85,15 +71,6 @@ export function ImportPage() {
     [validateFile, buildMetadata, createFromFile, loadState],
   )
 
-  const handleYouTubeImported = (items: YouTubeInfo[]) => {
-    let lastId: string | null = null
-    for (const info of items) {
-      const p = createFromYouTube(info)
-      lastId = p.id
-    }
-    if (lastId) setSelectedId(lastId)
-  }
-
   const openAttach = (projectId: string) => {
     attachTargetId.current = projectId
     attachInputRef.current?.click()
@@ -120,22 +97,12 @@ export function ImportPage() {
       attachLocalFile(targetId, file, metadata)
       setSelectedId(targetId)
       setStatusMsg(
-        'File lokal dilampirkan. Trim/FFmpeg siap. Pastikan Anda memiliki hak atas file ini.',
+        'Video siap dipotong. Pastikan Anda memiliki hak atas file ini.',
       )
     } catch (err2) {
       setStatusMsg(err2 instanceof Error ? err2.message : 'Gagal melampirkan')
     } finally {
       setBusyUpload(false)
-    }
-  }
-
-  const handleLoadEngine = async () => {
-    setStatusMsg('Mengunduh & memuat FFmpeg.wasm (~30 MB, sekali saja)…')
-    try {
-      await load()
-      setStatusMsg('FFmpeg siap. Codec probe & trim tersedia.')
-    } catch {
-      setStatusMsg(loadError ?? 'Gagal memuat FFmpeg')
     }
   }
 
@@ -152,7 +119,7 @@ export function ImportPage() {
     }
     setBusyTrim(true)
     update(selected.id, { status: 'processing' })
-    setStatusMsg('Menjalankan trim FFmpeg…')
+    setStatusMsg('Memotong video…')
     try {
       if (loadState !== 'ready') await load()
       const blob = await runTrim(file, startSec, durationSec)
@@ -184,81 +151,11 @@ export function ImportPage() {
     <div className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-3">
         <div>
-          <h2 className="text-lg font-semibold text-cs-text">Import</h2>
+          <h2 className="text-lg font-semibold text-cs-text">Video</h2>
           <p className="text-sm text-cs-text-muted mt-0.5">
-            Upload lokal · Link YouTube (oEmbed sah) · Trim FFmpeg
+            Unggah video, lalu potong bagian yang kamu mau.
           </p>
         </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <Badge
-            variant={
-              loadState === 'ready'
-                ? 'success'
-                : loadState === 'loading'
-                  ? 'warning'
-                  : loadState === 'error'
-                    ? 'muted'
-                    : 'purple'
-            }
-          >
-            <Cpu className="h-3 w-3" />
-            FFmpeg:{' '}
-            {loadState === 'ready'
-              ? 'Siap'
-              : loadState === 'loading'
-                ? 'Memuat…'
-                : loadState === 'error'
-                  ? 'Error'
-                  : 'Belum dimuat'}
-          </Badge>
-          {loadState !== 'ready' && (
-            <Button
-              variant="outline"
-              size="sm"
-              disabled={loadState === 'loading'}
-              leftIcon={
-                loadState === 'loading' ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                ) : (
-                  <Cpu className="h-3.5 w-3.5" />
-                )
-              }
-              onClick={handleLoadEngine}
-            >
-              Muat Engine
-            </Button>
-          )}
-        </div>
-      </div>
-
-      {/* Tabs */}
-      <div className="flex gap-1 p-1 rounded-xl bg-cs-surface border border-cs-border w-fit">
-        <button
-          type="button"
-          onClick={() => setTab('upload')}
-          className={[
-            'inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-sm font-medium transition-colors',
-            tab === 'upload'
-              ? 'bg-cs-gold/15 text-cs-gold'
-              : 'text-cs-text-muted hover:text-cs-text',
-          ].join(' ')}
-        >
-          <Upload className="h-4 w-4" />
-          Upload
-        </button>
-        <button
-          type="button"
-          onClick={() => setTab('youtube')}
-          className={[
-            'inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-sm font-medium transition-colors',
-            tab === 'youtube'
-              ? 'bg-cs-purple/15 text-cs-purple'
-              : 'text-cs-text-muted hover:text-cs-text',
-          ].join(' ')}
-        >
-          <Link2 className="h-4 w-4" />
-          YouTube
-        </button>
       </div>
 
       {statusMsg && (
@@ -274,15 +171,7 @@ export function ImportPage() {
         </div>
       )}
 
-      {tab === 'upload' ? (
-        <VideoUploader disabled={busyUpload} onFiles={handleFiles} />
-      ) : (
-        <YouTubeLinkInput
-          disabled={busyUpload}
-          onImported={handleYouTubeImported}
-          onStatus={setStatusMsg}
-        />
-      )}
+      <VideoUploader disabled={busyUpload} onFiles={handleFiles} />
 
       <input
         ref={attachInputRef}
@@ -301,7 +190,7 @@ export function ImportPage() {
             <Card padding="md" className="text-center">
               <Film className="h-8 w-8 text-cs-text-dim mx-auto mb-2" />
               <p className="text-sm text-cs-text-muted">
-                Belum ada proyek. Unggah video atau tambah link YouTube.
+                Belum ada video. Unggah dulu di atas.
               </p>
             </Card>
           ) : (
@@ -347,32 +236,12 @@ export function ImportPage() {
                     className="w-full max-h-[360px] bg-black"
                   />
                 </Card>
-              ) : selected.youtube ? (
-                <Card padding="md">
-                  <YouTubeEmbed info={selected.youtube} />
-                  <p className="mt-3 text-xs text-cs-text-muted leading-relaxed border-t border-cs-border pt-3">
-                    Ini embed resmi YouTube (bukan file di perangkat). Untuk
-                    memotong dengan FFmpeg, gunakan{' '}
-                    <strong className="text-cs-text">Lampirkan file</strong>{' '}
-                    dengan video yang Anda miliki haknya.
-                  </p>
-                  <div className="mt-3">
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      leftIcon={<Upload className="h-3.5 w-3.5" />}
-                      onClick={() => openAttach(selected.id)}
-                    >
-                      Lampirkan file lokal
-                    </Button>
-                  </div>
-                </Card>
               ) : null}
 
               {selected.metadata && (
                 <Card padding="md">
                   <h3 className="text-sm font-semibold text-cs-text mb-3">
-                    Metadata — {selected.title}
+                    Info video: {selected.title}
                   </h3>
                   <VideoMetaPanel metadata={selected.metadata} />
                 </Card>
@@ -398,23 +267,6 @@ export function ImportPage() {
             </Card>
           )}
 
-          {(logs.length > 0 || loadState === 'ready') && (
-            <Card padding="md">
-              <button
-                type="button"
-                className="text-xs font-medium text-cs-text-muted hover:text-cs-text"
-                onClick={() => setShowLogs((v) => !v)}
-              >
-                {showLogs ? 'Sembunyikan' : 'Tampilkan'} log FFmpeg (
-                {logs.length})
-              </button>
-              {showLogs && (
-                <pre className="mt-2 max-h-40 overflow-auto rounded-lg bg-cs-bg border border-cs-border p-2 text-[10px] font-mono text-cs-text-dim whitespace-pre-wrap">
-                  {logs.length ? logs.join('\n') : 'Belum ada log.'}
-                </pre>
-              )}
-            </Card>
-          )}
         </div>
       </div>
     </div>

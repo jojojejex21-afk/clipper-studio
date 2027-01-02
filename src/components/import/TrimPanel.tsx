@@ -29,7 +29,7 @@ export function TrimPanel({
     <Card padding="md">
       <div className="flex items-center gap-2 mb-3">
         <Scissors className="h-4 w-4 text-cs-gold" />
-        <h3 className="text-sm font-semibold text-cs-text">Trim cepat (FFmpeg)</h3>
+        <h3 className="text-sm font-semibold text-cs-text">Potong cepat</h3>
       </div>
       <p className="text-xs text-cs-text-muted mb-4 leading-relaxed">
         Menggunakan stream copy (<code className="text-cs-gold">-c copy</code>) —

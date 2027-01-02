@@ -4,7 +4,6 @@ import {
   Loader2,
   Sparkles,
   AlertTriangle,
-  Info,
   Film,
   ClipboardList,
 } from 'lucide-react'
@@ -128,7 +127,7 @@ export function AutoClipPage() {
     if (!project) return
     const file = getFile(project.id)
     if (!file) {
-      setError('File sumber tidak tersedia. Unggah ulang di Import.')
+      setError('File sumber tidak tersedia. Unggah ulang di menu Video.')
       return
     }
     const pid = project.id
@@ -206,7 +205,7 @@ export function AutoClipPage() {
     const file = getFile(project.id)
     if (!file) {
       setError(
-        'File tidak ada di memori (mungkin setelah refresh). Unggah ulang di Import.',
+        'File tidak ada di memori (mungkin setelah refresh). Unggah ulang di menu Video.',
       )
       return
     }
@@ -226,7 +225,7 @@ export function AutoClipPage() {
         setProgress({
           phase: 'audio',
           ratio: 0.02,
-          message: 'Memuat FFmpeg.wasm (sekali unduh ~25MB, lalu cache)…',
+          message: 'Menyiapkan (pertama kali agak lama)…',
         })
         await load()
       }
@@ -297,7 +296,7 @@ export function AutoClipPage() {
     if (!project) return
     const file = getFile(project.id)
     if (!file) {
-      setError('File sumber tidak tersedia. Unggah ulang di Import.')
+      setError('File sumber tidak tersedia. Unggah ulang di menu Video.')
       return
     }
     setExportingId(clip.id)
@@ -354,25 +353,12 @@ export function AutoClipPage() {
       <div>
         <h2 className="text-lg font-semibold text-cs-text flex items-center gap-2">
           <Scissors className="h-5 w-5 text-cs-gold" />
-          AI Auto Clipper
+          Potong Klip Otomatis
         </h2>
         <p className="text-sm text-cs-text-muted mt-0.5">
-          Deteksi momen lokal · energi audio + perubahan adegan · tanpa API
-          berbayar
+          Cari bagian paling ramai dari video panjang. Periksa hasilnya sebelum diposting.
         </p>
       </div>
-
-      <Card padding="md" className="border-cs-gold/20">
-        <div className="flex items-start gap-2">
-          <Info className="h-4 w-4 text-cs-gold shrink-0 mt-0.5" />
-          <p className="text-xs text-cs-text-muted leading-relaxed">
-            Skor &quot;potensi viral&quot; hanyalah{' '}
-            <strong className="text-cs-text">rekomendasi heuristik</strong>,
-            bukan jaminan FYP. Mesin menganalisis volume suara dan (opsional)
-            perbedaan frame di perangkat Anda — tidak ada model cloud.
-          </p>
-        </div>
-      </Card>
 
       {brief && (
         <Card padding="md" className="border-cs-gold/30">
@@ -450,7 +436,7 @@ export function AutoClipPage() {
                 setEnhanceRange({ start: startSec, end: endSec })
                 const file = getFile(project.id)
                 if (!file) {
-                  setError('File tidak tersedia. Unggah ulang di Import.')
+                  setError('File tidak tersedia. Unggah ulang di menu Video.')
                   return
                 }
                 setError(null)
@@ -582,7 +568,6 @@ export function AutoClipPage() {
                   sistem memindai <strong className="text-cs-text">banyak titik singkat
                   di sepanjang video</strong> (bukan 1 jam penuh), lalu mengusulkan
                   beberapa klip berpotensi tinggi. Matikan analisis adegan agar lebih cepat.
-                  Skor viral = heuristik, bukan jaminan FYP.
                 </p>
               )}
             </div>
@@ -613,11 +598,11 @@ export function AutoClipPage() {
 
             <div className="rounded-xl border border-cs-gold/25 bg-cs-gold/5 px-3 py-2.5 space-y-2">
               <p className="text-xs font-medium text-cs-gold">
-                Mode Opus-style (Fase A)
+                Saat klip disimpan
               </p>
               <label className="flex items-center justify-between gap-3 py-0.5">
                 <span className="text-sm text-cs-text">
-                  Auto subtitle saat export klip
+                  Subtitle otomatis
                 </span>
                 <input
                   type="checkbox"
@@ -628,7 +613,7 @@ export function AutoClipPage() {
               </label>
               <label className="flex items-center justify-between gap-3 py-0.5">
                 <span className="text-sm text-cs-text">
-                  Auto hook teks di awal klip
+                  Teks pembuka otomatis
                 </span>
                 <input
                   type="checkbox"
@@ -637,11 +622,6 @@ export function AutoClipPage() {
                   className="accent-cs-gold h-4 w-4"
                 />
               </label>
-              <p className="text-[11px] text-cs-text-muted leading-relaxed">
-                Jika aktif, tombol Export pada kandidat akan transkrip cuplikan
-                (Whisper), tempel subtitle + hook, lalu render 9:16 — mirip alur
-                Opus, tetap di browser.
-              </p>
             </div>
 
             {opusProgress && (
@@ -755,7 +735,7 @@ export function AutoClipPage() {
                   if (!project) return
                   const file = getFile(project.id)
                   if (!file) {
-                    setError('File tidak tersedia. Unggah ulang di Import.')
+                    setError('File tidak tersedia. Unggah ulang di menu Video.')
                     return
                   }
                   setExportingId('__batch__')

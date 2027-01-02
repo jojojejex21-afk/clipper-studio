@@ -144,6 +144,11 @@ async function hydrate() {
         x.id === p.id ? { ...x, previewUrl: url, hasLocalFile: true } : x,
       )
     }
+    const trim = await loadState<Blob>(`trim_${p.id}`)
+    if (trim) {
+      const processedUrl = URL.createObjectURL(trim)
+      projects = projects.map((x) => (x.id === p.id ? { ...x, processedUrl } : x))
+    }
   }
   emit()
 }
@@ -248,6 +253,9 @@ export function attachLocalFile(
   const previewUrl = URL.createObjectURL(file)
   fileMap.set(id, file)
   void saveFile(id, file)
+  // New source: old results no longer belong to it
+  void saveState(`trim_${id}`, null)
+  void saveState(`result_${id}`, null)
   updateProject(id, {
     previewUrl,
     processedUrl: undefined,
@@ -277,6 +285,7 @@ export function setProcessedBlob(id: string, blob: Blob): string {
       /* ignore */
     }
   }
+  void saveState(`trim_${id}`, blob)
   updateProject(id, { processedUrl: url, status: 'ready' })
   return url
 }

@@ -1,17 +1,22 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import {
   Download,
   Loader2,
   Film,
   AlertTriangle,
   MonitorPlay,
-  Info,
   Zap,
 } from 'lucide-react'
 import { useNavigate } from 'react-router-dom'
 import { Card } from '@/components/ui/Card'
 import { Button } from '@/components/ui/Button'
 import { Badge } from '@/components/ui/Badge'
+import { VIDEO_TEMPLATES, type VideoTemplate } from '@/services/videoTemplates'
+import { HOOK_PRESETS, SUBTITLE_PRESETS } from '@/lib/styles'
+import { createHook, suggestHooks } from '@/services/overlays'
+import { KineticPanel } from '@/components/studio/KineticPanel'
+import { loadState, saveState } from '@/services/persist'
+import { DEFAULT_KINETIC, type KineticSettings, type KineticRender } from '@/services/kineticStyle'
 import { useProjects } from '@/hooks/useProjects'
 import {
   buildExportPlan,
@@ -25,7 +30,7 @@ import { formatBytes, formatDuration, trimSegments } from '@/services/ffmpeg'
 
 export function ExportPage() {
   const navigate = useNavigate()
-  const { readyProjects, getFile, getSubtitleTrack, getOverlays, getProjectFx, getTimelineState } = useProjects()
+  const { readyProjects, getFile, getSubtitleTrack, getOverlays, getProjectFx, getTimelineState, updateSubtitleStyle, setOverlays } = useProjects()
 
   const [projectId, setProjectId] = useState(readyProjects[0]?.id ?? '')
   const project =
@@ -41,12 +46,83 @@ export function ExportPage() {
   const [resultExt, setResultExt] = useState<'webm' | 'mp4'>('webm')
 
   const preset = PRESETS_9_16[res]
+  const [kinetic, setKinetic] = useState<KineticSettings>(DEFAULT_KINETIC)
+  const pid = project?.id
+
+  // Bring back the last result and style settings (survives refresh)
+  useEffect(() => {
+    setResultUrl(null)
+    setProgress(null)
+    setKinetic(DEFAULT_KINETIC)
+    if (!pid) return
+    let alive = true
+    let url = ''
+    void loadState<KineticSettings>(`kinetic_${pid}`).then((k) => {
+      if (alive && k) setKinetic(k)
+    })
+    void loadState<{ blob: Blob; ext: 'webm' | 'mp4' }>(`result_${pid}`).then((r) => {
+      if (!alive || !r) return
+      url = URL.createObjectURL(r.blob)
+      setResultUrl(url)
+      setResultSize(r.blob.size)
+      setResultExt(r.ext)
+    })
+    return () => {
+      alive = false
+      if (url) URL.revokeObjectURL(url)
+    }
+  }, [pid])
+
+  const changeKinetic = (k: KineticSettings) => {
+    setKinetic(k)
+    if (pid) void saveState(`kinetic_${pid}`, k)
+  }
+
+  const plan = project
+    ? buildExportPlan({
+        timeline: getTimelineState(project.id) ?? null,
+        cues: getSubtitleTrack(project.id)?.cues ?? [],
+        overlays: [],
+        sourceDurationSec: project.metadata?.durationSec ?? 0,
+      })
+    : null
+
+  const applyTemplate = (tpl: VideoTemplate) => {
+    if (!project) return
+    const sub = SUBTITLE_PRESETS.find((p) => p.id === tpl.subtitle)
+    const hookStyle = HOOK_PRESETS.find((p) => p.id === tpl.hook)
+    const cues = getSubtitleTrack(project.id)?.cues ?? []
+    if (sub) {
+      updateSubtitleStyle(project.id, {
+        ...sub.style,
+        ...(tpl.highlight ? { highlightColor: tpl.highlight } : {}),
+      })
+    }
+    const start = Math.min(
+      ...(getTimelineState(project.id)?.clips
+        .filter((c) => c.sourceType === 'video')
+        .map((c) => c.startSec) ?? [0]),
+    )
+    const others = getOverlays(project.id).filter((o) => o.kind !== 'hook')
+    // Glow Tech has its own opening card instead of a hook
+    const hook = createHook(suggestHooks(cues, project.title)[0], Number.isFinite(start) ? start : 0)
+    setOverlays(project.id, tpl.hook ? [...others, { ...hook, ...hookStyle?.style }] : others)
+    changeKinetic({
+      ...kinetic,
+      enabled: true,
+      cta: tpl.cta,
+      intro: tpl.intro,
+      link: tpl.link,
+      beforeAfter: tpl.beforeAfter,
+    })
+    setError(cues.length ? null : 'Buat subtitle dulu di Editor, lalu pilih template lagi.')
+  }
 
   const runExport = async () => {
     if (!project) return
     const file = getFile(project.id)
     if (!file) {
-      setError('File sumber tidak ada di memori. Unggah ulang di Import.')
+      setError('File sumber tidak ada di memori. Unggah ulang di menu Video.')
       return
     }
 
@@ -62,7 +138,24 @@ export function ExportPage() {
     try {
       const track = getSubtitleTrack(project.id)
       const overlays = getOverlays(project.id)
+      let look: KineticRender | undefined
+      if (kinetic.enabled) {
+        look = {
+          cta: kinetic.cta.trim(),
+          intro: kinetic.intro?.trim(),
+          link: kinetic.link?.trim(),
+          beforeAfter: kinetic.beforeAfter,
+          photos: await Promise.all(
+            kinetic.photos.map(async (p) => ({
+              startSec: p.startSec,
+              durSec: p.durSec,
+              image: await createImageBitmap(p.blob),
+            })),
+          ),
+        }
+      }
       const blob = await exportComposition({
+        kinetic: look,
         file,
         settings: {
           width: preset.width,
@@ -82,6 +175,7 @@ export function ExportPage() {
       setResultUrl(url)
       setResultSize(blob.size)
       setResultExt('webm')
+      void saveState(`result_${project.id}`, { blob, ext: 'webm' })
     } catch (e) {
       if (e instanceof DOMException && e.name === 'AbortError') {
         setError('Export dibatalkan.')
@@ -98,7 +192,7 @@ export function ExportPage() {
     if (!project) return
     const file = getFile(project.id)
     if (!file) {
-      setError('File sumber tidak ada di memori. Unggah ulang di Import.')
+      setError('File sumber tidak ada di memori. Unggah ulang di menu Video.')
       return
     }
     if (resultUrl) {
@@ -107,7 +201,7 @@ export function ExportPage() {
     }
     setBusy(true)
     setError(null)
-    setProgress({ phase: 'prepare', ratio: 0, message: 'Menyiapkan FFmpeg…' })
+    setProgress({ phase: 'prepare', ratio: 0, message: 'Menyiapkan…' })
     try {
       const plan = buildExportPlan({
         timeline: getTimelineState(project.id) ?? null,
@@ -128,6 +222,7 @@ export function ExportPage() {
       setResultUrl(URL.createObjectURL(blob))
       setResultSize(blob.size)
       setResultExt('mp4')
+      void saveState(`result_${project.id}`, { blob, ext: 'mp4' })
       setProgress({ phase: 'done', ratio: 1, message: 'Selesai' })
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Potong cepat gagal')
@@ -155,10 +250,10 @@ export function ExportPage() {
         <Card padding="lg" className="text-center space-y-3">
           <Film className="h-10 w-10 text-cs-text-dim mx-auto" />
           <p className="text-sm text-cs-text-muted">
-            Belum ada video. Unggah di Import dulu.
+            Belum ada video. Unggah video dulu.
           </p>
           <Button variant="primary" onClick={() => navigate('/import')}>
-            Ke Import
+            Unggah video
           </Button>
         </Card>
       </div>
@@ -170,27 +265,12 @@ export function ExportPage() {
       <div>
         <h2 className="text-lg font-semibold text-cs-text flex items-center gap-2">
           <Download className="h-5 w-5 text-cs-gold" />
-          Export 9:16
+          Simpan Video
         </h2>
         <p className="text-sm text-cs-text-muted mt-0.5">
-          Canvas + MediaRecorder · subtitle & overlay ter-burn · unduh ke perangkat
+          Pilih template, tekan tombol, lalu unduh. Layar jangan dimatikan.
         </p>
       </div>
-
-      <Card padding="md" className="border-cs-gold/20">
-        <div className="flex gap-2 text-xs text-cs-text-muted leading-relaxed">
-          <Info className="h-4 w-4 text-cs-gold shrink-0 mt-0.5" />
-          <p>
-            Export berjalan 100% di browser (Rp0) dan memakai hasil edit timeline
-            (split, trim, hapus, geser). Jaga layar tetap menyala selama export;
-            audio tidak terdengar di speaker.{' '} Format keluaran{' '}
-            <strong className="text-cs-text">WebM</strong> (VP8/VP9) — didukung
-            Chrome/Edge/Android. TikTok/Reels umumnya menerima WebM atau konversi
-            cepat di perangkat. Remotion full render opsional untuk pengguna
-            eligible free license; pipeline ini tidak bergantung server berbayar.
-          </p>
-        </div>
-      </Card>
 
       <Card padding="md" className="space-y-4">
         <label className="block">
@@ -265,6 +345,26 @@ export function ExportPage() {
           </Badge>
         </div>
 
+        <div>
+          <span className="text-xs text-cs-text-muted">Template video</span>
+          <div className="mt-1.5 flex flex-wrap gap-2">
+            {VIDEO_TEMPLATES.map((tpl) => (
+              <Button key={tpl.id} variant="outline" disabled={busy || !project}
+                onClick={() => applyTemplate(tpl)}>
+                {tpl.label}
+              </Button>
+            ))}
+          </div>
+        </div>
+
+        <KineticPanel
+          value={kinetic}
+          onChange={changeKinetic}
+          cues={plan?.cues ?? []}
+          totalSec={plan?.totalSec ?? 0}
+          disabled={busy}
+        />
+
         <Button
           variant="primary"
           size="lg"
@@ -279,7 +379,7 @@ export function ExportPage() {
           }
           onClick={runExport}
         >
-          {busy ? 'Memproses…' : 'Export dengan subtitle & overlay'}
+          {busy ? 'Memproses…' : 'Buat video'}
         </Button>
 
         <Button

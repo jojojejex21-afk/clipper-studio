@@ -34,48 +34,57 @@ type AsrPipeline = (
   }>
 }>
 
-let pipelinePromise: Promise<AsrPipeline> | null = null
-let pipelineInstance: AsrPipeline | null = null
-
 const MODEL_ID = 'Xenova/whisper-tiny'
 const MAX_TRANSCRIBE_SEC = 180
 
+let worker: Worker | null = null
+let ready = false
+let seq = 0
+let onModelProgress: ((p: WhisperLoadProgress) => void) | undefined
+const pending = new Map<number, { resolve: (v: any) => void; reject: (e: Error) => void }>()
+
+/** Kill the worker (timeout / crash); the next call starts a fresh one. */
+function resetWorker(reason: string) {
+  worker?.terminate()
+  worker = null
+  ready = false
+  for (const p of pending.values()) p.reject(new Error(reason))
+  pending.clear()
+}
+
+function call(type: 'load' | 'run', audio?: Float32Array, options?: Record<string, unknown>): Promise<any> {
+  if (!worker) {
+    worker = new Worker(new URL('./whisper.worker.ts', import.meta.url), { type: 'module' })
+    worker.onmessage = (e) => {
+      const m = e.data
+      if (m.type === 'progress') return onModelProgress?.(m.p)
+      const p = pending.get(m.id)
+      pending.delete(m.id)
+      if (m.type === 'error') p?.reject(new Error(m.message))
+      else {
+        ready = true
+        p?.resolve(m.result)
+      }
+    }
+    worker.onerror = (e) => resetWorker(e.message || 'Mesin transkripsi gagal dimuat')
+  }
+  const id = ++seq
+  return new Promise((resolve, reject) => {
+    pending.set(id, { resolve, reject })
+    worker!.postMessage({ id, type, model: MODEL_ID, audio, options })
+  })
+}
+
 export function isWhisperReady(): boolean {
-  return pipelineInstance !== null
+  return ready
 }
 
 export async function loadWhisper(
   onProgress?: (p: WhisperLoadProgress) => void,
 ): Promise<AsrPipeline> {
-  if (pipelineInstance) return pipelineInstance
-  if (pipelinePromise) return pipelinePromise
-
-  pipelinePromise = (async () => {
-    const { pipeline, env } = await import('@huggingface/transformers')
-    env.allowLocalModels = false
-    env.useBrowserCache = true
-
-    const opts: Record<string, unknown> = {
-      progress_callback: (x: WhisperLoadProgress) => onProgress?.(x),
-    }
-
-    // WASM is slower than WebGPU but far more reliable on phones
-    // (WebGPU init can hang or crash on many Android devices).
-    try {
-      const asr = (await pipeline(
-        'automatic-speech-recognition',
-        MODEL_ID,
-        opts,
-      )) as unknown as AsrPipeline
-      pipelineInstance = asr
-      return asr
-    } catch (e) {
-      pipelinePromise = null
-      throw e
-    }
-  })()
-
-  return pipelinePromise
+  onModelProgress = onProgress
+  await call('load')
+  return (audio, options) => call('run', audio as Float32Array, options)
 }
 
 /** Part of the source to transcribe (source-time seconds). */
@@ -298,12 +307,14 @@ export async function transcribeFile(
       asr(clipped, options),
       new Promise<never>((_, reject) => {
         timer = setTimeout(
-          () =>
+          () => {
+            resetWorker('Transkripsi dihentikan')
             reject(
               new Error(
                 'Transkripsi terlalu lama (lebih dari 10 menit). Coba klip yang lebih pendek.',
               ),
-            ),
+            )
+          },
           600_000,
         )
       }),

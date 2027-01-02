@@ -1,5 +1,5 @@
 import { useCallback, useRef, useState } from 'react'
-import { Upload, FileVideo, AlertCircle } from 'lucide-react'
+import { Upload, FileVideo } from 'lucide-react'
 import { Card } from '@/components/ui/Card'
 import { ACCEPTED_VIDEO_EXT, ACCEPTED_VIDEO_TYPES, MAX_UPLOAD_LABEL } from '@/lib/constants'
 
@@ -83,17 +83,9 @@ export function VideoUploader({ disabled, onFiles }: VideoUploaderProps) {
           {dragging ? 'Lepas untuk mengunggah' : 'Seret video ke sini atau klik untuk pilih'}
         </p>
         <p className="text-xs text-cs-text-muted mt-1.5 max-w-sm leading-relaxed">
-          MP4, WebM, MOV, MKV, AVI · Maks. disarankan {MAX_UPLOAD_LABEL} ·
-          Pemrosesan 100% di perangkat Anda
+          MP4, MOV, atau WebM · maks. {MAX_UPLOAD_LABEL} · video tetap di perangkatmu
         </p>
 
-        <div className="mt-4 flex items-start gap-2 text-left max-w-md rounded-xl bg-cs-bg border border-cs-border px-3 py-2">
-          <AlertCircle className="h-4 w-4 text-cs-warning shrink-0 mt-0.5" />
-          <p className="text-[11px] text-cs-text-muted leading-relaxed">
-            File tidak di-upload ke server. FFmpeg.wasm (~30 MB) diunduh sekali
-            saat pertama kali memproses, lalu di-cache browser.
-          </p>
-        </div>
       </div>
 
       <input

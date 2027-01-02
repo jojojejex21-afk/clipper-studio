@@ -85,7 +85,9 @@ export async function loadState<T>(id: string): Promise<T | undefined> {
 export async function deleteProjectData(id: string): Promise<void> {
   try {
     await run('files', 'readwrite', (s) => s.delete(id))
-    await run('state', 'readwrite', (s) => s.delete(id))
+    for (const key of [id, `trim_${id}`, `result_${id}`, `kinetic_${id}`]) {
+      await run('state', 'readwrite', (s) => s.delete(key))
+    }
   } catch {
     /* ignore */
   }

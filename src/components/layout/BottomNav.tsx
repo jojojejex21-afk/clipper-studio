@@ -4,16 +4,16 @@ import {
   Upload,
   Scissors,
   Clapperboard,
-  ClipboardList,
+  Download,
   Settings,
 } from 'lucide-react'
 import { NAV_ITEMS } from '@/lib/constants'
 
-const mobileNavIds = ['dashboard', 'import', 'brief', 'auto-clip', 'editor']
+const mobileNavIds = ['dashboard', 'import', 'auto-clip', 'editor', 'export']
 
 const iconMap: Record<string, React.ComponentType<{ className?: string }>> = {
   LayoutDashboard,
-  ClipboardList,
+  Download,
   Upload,
   Scissors,
   Clapperboard,

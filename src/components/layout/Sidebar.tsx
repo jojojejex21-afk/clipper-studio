@@ -10,7 +10,7 @@ import {
   X,
   Film,
 } from 'lucide-react'
-import { NAV_ITEMS, APP_NAME, APP_VERSION } from '@/lib/constants'
+import { NAV_ITEMS, APP_NAME } from '@/lib/constants'
 
 const iconMap: Record<string, React.ComponentType<{ className?: string }>> = {
   LayoutDashboard,
@@ -57,7 +57,6 @@ export function Sidebar({ open, onClose }: SidebarProps) {
               <p className="text-sm font-bold tracking-wide text-cs-text truncate">
                 {APP_NAME}
               </p>
-              <p className="text-[10px] text-cs-text-dim font-mono">{APP_VERSION}</p>
             </div>
           </div>
           <button

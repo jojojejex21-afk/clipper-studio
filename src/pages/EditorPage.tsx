@@ -24,7 +24,7 @@ import { SafeZoneOverlay } from '@/components/studio/SafeZoneOverlay'
 import { TimelinePanel } from '@/components/timeline/TimelinePanel'
 import { useProjects } from '@/hooks/useProjects'
 import { useHistory } from '@/hooks/useHistory'
-import { transcribeFile, cuesToSrt, isWhisperReady } from '@/services/whisper'
+import { transcribeFile, cuesToSrt } from '@/services/whisper'
 import {
   createOverlay,
   createHook,
@@ -247,7 +247,7 @@ export function EditorPage() {
     if (!project) return
     const file = getFile(project.id)
     if (!file) {
-      setError('File tidak ada di memori. Unggah ulang di Import.')
+      setError('File tidak ada di memori. Unggah ulang di menu Video.')
       return
     }
     setBusy(true)
@@ -357,7 +357,7 @@ export function EditorPage() {
             Unggah video di Import untuk membuka timeline.
           </p>
           <Button variant="primary" onClick={() => navigate('/import')}>
-            Ke Import
+            Unggah video
           </Button>
         </Card>
       </div>
@@ -613,7 +613,7 @@ export function EditorPage() {
       <Card padding="md" className="space-y-3">
         <h3 className="text-sm font-semibold text-cs-text flex items-center gap-2">
           <Captions className="h-4 w-4 text-cs-purple" />
-          Subtitle (Whisper)
+          Subtitle
         </h3>
         <div className="flex flex-wrap gap-2">
           {(['id', 'en', 'auto'] as const).map((l) => (
@@ -631,9 +631,6 @@ export function EditorPage() {
               {l === 'id' ? 'Indonesia' : l === 'en' ? 'English' : 'Auto'}
             </button>
           ))}
-          <Badge variant={isWhisperReady() ? 'success' : 'muted'}>
-            Whisper {isWhisperReady() ? 'siap' : 'belum dimuat'}
-          </Badge>
         </div>
         <div className="flex flex-wrap gap-2">
           <Button

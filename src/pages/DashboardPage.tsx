@@ -1,14 +1,13 @@
-import { useNavigate } from 'react-router-dom'
-import { HeroBanner } from '@/components/dashboard/HeroBanner'
-import { FeatureGrid } from '@/components/dashboard/FeatureGrid'
+import { OneTapPanel } from '@/components/dashboard/OneTapPanel'
 
 export function DashboardPage() {
-  const navigate = useNavigate()
-
   return (
-    <div className="space-y-6 sm:space-y-8">
-      <HeroBanner onStart={() => navigate('/import')} />
-      <FeatureGrid />
+    <div className="mx-auto max-w-xl space-y-4">
+      <div>
+        <h2 className="text-lg font-semibold text-cs-text">Buat klip dari videomu</h2>
+        <p className="text-sm text-cs-text-muted mt-1">Pilih gaya, pilih video, tunggu, lalu unduh.</p>
+      </div>
+      <OneTapPanel />
     </div>
   )
 }
